@@ -1,0 +1,10 @@
+# What PartCAD leaves behind in a package it has worked in.
+.partcad
+__pycache__
+*.pyc
+.pytest_cache
+
+# What an export writes when it is run by hand.
+examples/out/
+*.obj
+!test*.obj

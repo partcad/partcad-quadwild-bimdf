@@ -1,0 +1,20 @@
+desc: |
+  An example of the `quadobj` export type of this package, and what the
+  workflow exports end to end through PartCAD, in the image it has just built.
+
+  It needs no dependency on the package above it: PartCAD opens the outermost
+  `partcad.yaml` it finds as the root, so this directory is that package's child
+  `examples`, and the export type is named by the package's own path.
+
+docs:
+  usage: |
+    ```shell
+    cd examples
+    pc export -t //pub/feature/remesh/quadwild-bimdf:quadobj -O ./ :bracket
+    ```
+
+parts:
+  bracket:
+    type: build123d
+    path: bracket.py
+    desc: An angle bracket with a filleted corner and two holes.
