@@ -1,0 +1,159 @@
+# The source the image is compiled from, fetched from where upstream keeps it
+# and published to GHCR -- once per upstream commit, and never again.
+#
+#   ghcr.io/partcad/partcad-quadwild-bimdf-src:<sources/tag.sh>
+#
+# QuadWild with Bi-MDF has twelve submodules on three hosts: GitHub, gitlab.com
+# (Eigen) and RWTH Aachen's GitLab on port 9000 (OpenMesh, CoMISo, its Base and
+# cmake-library). Every build of the image used to fetch all of them, so every
+# build depended on all three answering. Now this workflow is the only thing
+# that talks to them, and only when `sources/upstream.env` moves to a new
+# commit; the image's Dockerfile copies the snapshot in by digest and compiles
+# with no network at all. See `sources/Dockerfile`.
+#
+# It publishes from any branch, unlike the image: a branch that moves the commit
+# cannot build its image until the snapshot exists, and the snapshot is only
+# ever the upstream source, named by its commit and recipe. What keeps a branch
+# from passing anything else off under that name is that a published tag is
+# never replaced, and that the Dockerfile pins a digest, which names content.
+# `verify` (a manual run) fetches upstream again and compares it, file by file,
+# with what is published.
+name: Sources
+
+on:
+  workflow_dispatch:
+    inputs:
+      verify:
+        description: "Fetch upstream again and check the published snapshot is exactly that, file by file"
+        type: boolean
+        default: false
+  push:
+    paths:
+      - "sources/**"
+      - ".github/workflows/sources.yml"
+
+permissions:
+  contents: read
+  packages: write
+
+# One run at a time, across branches: two runs publishing one tag would race,
+# and the loser would find it published by the winner halfway through.
+concurrency:
+  group: sources
+  cancel-in-progress: false
+
+env:
+  SNAPSHOT: ghcr.io/partcad/partcad-quadwild-bimdf-src
+  # An image that exists whenever this workflow could work at all, inspected to
+  # tell "not published" from "the registry did not answer" (see below).
+  CONTROL: ghcr.io/partcad/partcad-container-python:py3.11-amd64
+
+jobs:
+  snapshot:
+    name: "Snapshot"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The tag
+        id: tag
+        run: echo "TAG=$(sources/tag.sh)" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to the registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # `imagetools inspect` says "no" the same way whether the tag is absent or
+      # the registry never answered, and reading a 401 as "not published" would
+      # publish again what somebody has pinned. So the control image has to be
+      # readable before "absent" is a conclusion.
+      - name: Whether it is published
+        id: published
+        env:
+          TAG: ${{ steps.tag.outputs.TAG }}
+        run: |
+          if docker buildx imagetools inspect "${SNAPSHOT}:${TAG}" >/dev/null 2>&1; then
+            DIGEST="$(docker buildx imagetools inspect "${SNAPSHOT}:${TAG}" --format '{{ json .Manifest }}' | jq -r .digest)"
+            echo "${SNAPSHOT}:${TAG} is published already, as ${DIGEST}."
+            echo "PUBLISHED=true" >> "${GITHUB_OUTPUT}"
+            echo "DIGEST=${DIGEST}" >> "${GITHUB_OUTPUT}"
+          elif docker buildx imagetools inspect "${CONTROL}" >/dev/null 2>&1; then
+            echo "${SNAPSHOT}:${TAG} is not published yet."
+            echo "PUBLISHED=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "Neither ${SNAPSHOT}:${TAG} nor ${CONTROL} could be read from the registry," >&2
+            echo "so whether the snapshot is published is not something this run knows." >&2
+            exit 1
+          fi
+
+      - name: Fetch upstream
+        if: steps.published.outputs.PUBLISHED != 'true' || inputs.verify == true
+        run: sources/fetch.sh "${RUNNER_TEMP}/snapshot"
+
+      # Both platforms, so that a build for either finds it -- the same files
+      # under each, built without running anything. Dated with the upstream
+      # commit's time (`rewrite-timestamp`) and with no provenance attached, so
+      # that the same tree makes the same image: a rebuild by anybody, with the
+      # same BuildKit, gives the digest the Dockerfile pins.
+      - name: Publish
+        id: publish
+        if: steps.published.outputs.PUBLISHED != 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.TAG }}
+        run: |
+          SOURCE_DATE_EPOCH="$(cat "${RUNNER_TEMP}/snapshot/SOURCE_DATE_EPOCH")"
+          export SOURCE_DATE_EPOCH
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --file sources/Dockerfile \
+            --provenance=false --sbom=false \
+            --output "type=image,name=${SNAPSHOT}:${TAG},push=true,rewrite-timestamp=true" \
+            --metadata-file "${RUNNER_TEMP}/metadata.json" \
+            "${RUNNER_TEMP}/snapshot"
+          DIGEST="$(jq -r '."containerimage.digest"' "${RUNNER_TEMP}/metadata.json")"
+          echo "Published ${SNAPSHOT}:${TAG} as ${DIGEST}."
+          echo "DIGEST=${DIGEST}" >> "${GITHUB_OUTPUT}"
+
+      - name: The published snapshot is what upstream has
+        if: steps.published.outputs.PUBLISHED == 'true' && inputs.verify == true
+        env:
+          REFERENCE: ${{ env.SNAPSHOT }}:${{ steps.tag.outputs.TAG }}@${{ steps.published.outputs.DIGEST }}
+        run: |
+          mkdir "${RUNNER_TEMP}/published"
+          ID="$(docker create --platform linux/amd64 "${REFERENCE}" /none)"
+          docker export "${ID}" | tar -x -C "${RUNNER_TEMP}/published" SOURCE quadwild-bimdf
+          docker rm "${ID}" >/dev/null
+          diff "${RUNNER_TEMP}/snapshot/SOURCE" "${RUNNER_TEMP}/published/SOURCE"
+          diff -r --no-dereference "${RUNNER_TEMP}/snapshot/quadwild-bimdf" "${RUNNER_TEMP}/published/quadwild-bimdf"
+          echo "${REFERENCE} is, file for file, what upstream has at that commit."
+
+      # What the image's Dockerfile has to name. Said rather than enforced here:
+      # this runs before the pin can be moved, since the digest is only known
+      # once the snapshot is published. The image workflow holds the pin to the
+      # recipe; a digest is checked by the build that pulls it.
+      - name: What to pin
+        env:
+          TAG: ${{ steps.tag.outputs.TAG }}
+          DIGEST: ${{ steps.publish.outputs.DIGEST || steps.published.outputs.DIGEST }}
+        run: |
+          WANT="${SNAPSHOT}:${TAG}@${DIGEST}"
+          PINNED="$(sed -n 's/^ARG QUADWILD_BIMDF_SOURCE=//p' Dockerfile)"
+          {
+            echo "### The source snapshot"
+            echo
+            echo '```dockerfile'
+            echo "ARG QUADWILD_BIMDF_SOURCE=${WANT}"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+          if [ "${PINNED}" = "${WANT}" ]; then
+            echo "The Dockerfile pins ${WANT}."
+          else
+            echo "::notice title=Pin the source snapshot::The Dockerfile pins '${PINNED:-nothing}'; this commit's snapshot is ARG QUADWILD_BIMDF_SOURCE=${WANT}"
+          fi
