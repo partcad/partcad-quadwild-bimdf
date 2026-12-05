@@ -1,9 +1,10 @@
-# A pure-quad remesh of a part, by QuadWild with Bi-MDF, as a PartCAD export type.
+# A pure-quad remesh, by QuadWild with Bi-MDF: as a PartCAD export type, and as
+# a part type.
 #
 # The structure is identical to `//builtin/export` -- see
-# `docs/source/plugins/output.rst` in the `partcad` repository for what each
-# field means. This package declares one file type, `quadobj`, and the image it
-# runs best in.
+# `docs/source/plugins/output.rst` and `docs/source/plugins/part_types.rst` in
+# the `partcad` repository for what each field means. This package declares one
+# file type, `quadobj`, one part type, `quadmesh`, and the image both run best in.
 
 name: //pub/feature/remesh/quadwild-bimdf
 desc: |
@@ -17,6 +18,10 @@ desc: |
   package takes from the part's own edges rather than guessing them from
   triangles. For subdivision modelling, rendering, game assets, or anything
   else that wants quads rather than STEP or triangles.
+
+  The `quadmesh` part type goes the other way: a STEP, IGES, BREP, STL or OBJ
+  file remeshed into a solid with one face per quad -- a planar face, or one
+  bilinear face where the quad is not planar -- sharing its edges.
 
   QuadWild with Bi-MDF is GPL-3.0 and runs as a separate program, in this
   package's image; nothing of it is part of PartCAD.
@@ -116,3 +121,37 @@ export:
     # `output.REPRODUCIBLE_KEY` in PartCAD): this exporter writes the same bytes
     # either way, and does not promise byte-for-byte identical output.
     reproducible: false
+
+partTypes:
+  quadmesh:
+    desc: |
+      A part made of quads: a STEP, IGES, BREP, STL or OBJ file remeshed by
+      QuadWild with Bi-MDF, as a solid with one face per quad. A planar quad is
+      a planar face; one that is not is a single face on the bilinear patch
+      through its corners, never two triangles. The faces share their edges, so
+      a closed result is a solid that booleans, STEP and the rest work on.
+    kind: wrapper
+    path: part_quadwild.py
+    # The file a part of this type is read from, when it names none:
+    # `<part name>.step`. Any of the formats above may be named in `path`; the
+    # extension says which it is.
+    extension: step
+    # The same sandbox as the export: OCP, in the image that has the programs.
+    pythonRequirements:
+      - cadquery-ocp-novtk==7.9.3.1.1
+    dockerImage: ghcr.io/partcad/partcad-quadwild-bimdf:1b8cd9bbbefa
+
+    # A part of this type takes every parameter of `quadobj` above, with the
+    # same meaning and default, either as a key of its own declaration or in
+    # its `parameters:` -- except `features`, whose default depends on the file:
+    #
+    #   features      -- `brep` for STEP, IGES and BREP, the shape's own edges;
+    #                    `angle` for STL and OBJ, which have no edges to take;
+    #                    `none` for no feature lines at all.
+    #
+    # and one more, only a part has:
+    #
+    #   planarTolerance -- how far (mm) a quad's corners may be from a plane and
+    #                    still make a planar face, rather than a bilinear one.
+    #                    A plane is what a flat region should be made of, and
+    #                    QuadWild writes six decimals. Default 1e-5.

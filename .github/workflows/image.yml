@@ -1,6 +1,6 @@
-# The runtime the `quadobj` export runs in, built, tested through PartCAD and
-# published from the repository that owns it -- one image per architecture
-# PartCAD runs containers on.
+# The runtime the `quadobj` export and the `quadmesh` part type run in, built,
+# tested through PartCAD and published from the repository that owns it -- one
+# image per architecture PartCAD runs containers on.
 #
 # What PartCAD needs from here is exactly what `partcad.yaml` pins:
 #
@@ -55,6 +55,9 @@ env:
   # The export type and the object the end-to-end export writes.
   EXPORT_TYPE: //pub/feature/remesh/quadwild-bimdf:quadobj
   EXPORT_OBJECT: ":bracket"
+  # The parts of the `quadmesh` type the end-to-end build makes, each with the
+  # file it is made from: one from a STEP file, one from an STL mesh.
+  QUADMESH_PARTS: "bracket_quads:bracket.step torus_quads:torus.stl"
 
 jobs:
   # Seconds, not the half hour a build takes: whether the pin names what this
@@ -120,7 +123,7 @@ jobs:
       - name: Unit tests
         run: |
           python -m pip install --quiet cadquery-ocp-novtk==7.9.3.1.1 build123d==0.11.1 pytest
-          python -m pytest -q test_export_quadwild.py
+          python -m pytest -q test_export_quadwild.py test_part_quadwild.py
 
   build:
     name: "Build, verify and export (${{ matrix.arch }})"
@@ -203,6 +206,31 @@ jobs:
       - name: The export is a quad mesh of the part
         run: python .github/check_export.py examples/out/bracket.obj
 
+      # The part type, the same way: each example part built through PartCAD
+      # in this image, written out as STEP by PartCAD's own exporter, and read
+      # back to see that it is one valid solid of quad faces, the size and
+      # volume of the file it was made from.
+      - name: Build the quadmesh parts through PartCAD
+        shell: bash
+        env:
+          PC_PYTHON_SANDBOX: docker
+        run: |
+          cd examples
+          for PART in ${QUADMESH_PARTS}; do
+            pc --no-ansi export -t step -O ./out ":${PART%%:*}" 2>&1 | tee -a ../parts.log
+          done
+
+      - name: The parts are solids of quads
+        shell: bash
+        run: |
+          python -m pip install --quiet cadquery-ocp-novtk==7.9.3.1.1
+          FAILED=0
+          for PART in ${QUADMESH_PARTS}; do
+            echo "${PART%%:*}:"
+            python .github/check_part.py "examples/out/${PART%%:*}.step" "examples/${PART#*:}" || FAILED=1
+          done
+          exit "${FAILED}"
+
       - name: Keep the export
         if: always()
         uses: actions/upload-artifact@v7
@@ -211,6 +239,7 @@ jobs:
           path: |
             examples/out/
             export.log
+            parts.log
           if-no-files-found: ignore
 
       - name: Log in to the registry

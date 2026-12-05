@@ -1,7 +1,10 @@
 # partcad-quadwild-bimdf
 
-A [PartCAD](https://github.com/partcad/partcad) export type that remeshes a part into **quads**, with
-[QuadWild with Bi-MDF](https://github.com/cgg-bern/quadwild-bimdf), and writes the result as Wavefront OBJ.
+A [PartCAD](https://github.com/partcad/partcad) package that remeshes into **quads**, with
+[QuadWild with Bi-MDF](https://github.com/cgg-bern/quadwild-bimdf). It declares two things:
+
+* `quadobj`, an **export type**: any part, written as a quad mesh in Wavefront OBJ;
+* `quadmesh`, a **part type**: a STEP, IGES, BREP, STL or OBJ file remeshed into a solid whose faces are the quads.
 
 ```shell
 pc export -t //pub/feature/remesh/quadwild-bimdf:quadobj :bracket
@@ -40,6 +43,46 @@ parts:
 cd examples
 mkdir -p out
 pc export -t //pub/feature/remesh/quadwild-bimdf:quadobj -O ./out :bracket
+```
+
+## The part type
+
+`quadmesh` makes a part of a file, remeshed into quads:
+
+```yaml
+dependencies:
+  quadwild:
+    type: git
+    url: https://github.com/partcad/partcad-quadwild-bimdf
+
+parts:
+  housing:
+    type: quadwild:quadmesh
+    path: housing.step       # or .stp, .iges, .igs, .brep, .stl, .obj
+    quadSize: 2
+```
+
+The result is a boundary representation with **one face per quad**:
+
+* a quad whose corners lie in a plane is a planar face;
+* a quad whose corners do not, which is most of them on anything curved, is **one** face on the bilinear patch through
+  its corners. It is never split into two triangles. Every edge of that patch is the straight edge the mesh has there,
+  so neighbouring faces meet along whole edges.
+
+The faces share their edges and vertices. A closed piece is a solid, oriented outwards, and booleans, STEP export and
+the rest of PartCAD work on it. An open piece is a shell.
+
+From a STEP, IGES or BREP file the feature lines are the shape's own edges, as for the export. From an STL or OBJ mesh
+there are no edges to take them from, so QuadWild finds its own by angle (`features: angle`). A part takes every
+parameter of `quadobj` below, as a key of its own or under `parameters:`, plus `planarTolerance` (default `1e-5` mm):
+how far a quad's corners may be from a plane and still make a planar face.
+
+`examples/` has two: `bracket_quads`, from a STEP file of the bracket, and `torus_quads`, from a faceted STL torus.
+
+```shell
+cd examples
+pc export -t step -O ./out :bracket_quads
+pc info :torus_quads
 ```
 
 ## Parameters
@@ -101,7 +144,9 @@ takes hours. For each architecture it:
 3. installs the latest PartCAD release and exports `examples/` through it, in the image just built and under the
    name users will pull it by. It then checks the result is a quad mesh of the bracket. The OBJ is kept as a
    workflow artifact;
-4. on `main` only, publishes `<tag>-<arch>` (once, never overwritten) and `latest-<arch>`, then the multi-arch
+4. builds the two `quadmesh` example parts the same way, exports them as STEP, and checks each is one valid solid of
+   quad faces, planar and bilinear, with the size and volume of the file it was made from;
+5. on `main` only, publishes `<tag>-<arch>` (once, never overwritten) and `latest-<arch>`, then the multi-arch
    `<tag>` and `latest`.
 
 A nightly run rebuilds against the moving base image and publishes only `latest-<arch>`. That way a base image that
@@ -124,11 +169,13 @@ public in the package's settings, because PartCAD pulls images anonymously.
 
 ```shell
 pip install cadquery-ocp-novtk==7.9.3.1.1 build123d==0.11.1 pytest
-pytest test_export_quadwild.py
+pytest test_export_quadwild.py test_part_quadwild.py
 ```
 
 These cover everything that runs without the programs: triangulating a shape into one closed mesh, which edges
-become feature lines, and the files the programs read. Stand-in programs check how the script calls the real ones.
+become feature lines, the files the programs read, reading STL and OBJ, and making solids of quad meshes -- planar
+and bilinear faces, shared edges, winding, open meshes, booleans on the result. Stand-in programs check how the
+scripts call the real ones.
 
 ## Licence
 
