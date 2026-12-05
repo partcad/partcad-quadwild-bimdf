@@ -21,7 +21,9 @@ The file is one of two things, told apart by its extension:
   (`features: brep`, the default for these);
 * **a triangle mesh** -- STL (binary or ASCII) or Wavefront OBJ. There are no
   edges to take feature lines from, so QuadWild finds its own by the angle
-  between triangles (`features: angle`, the default for these).
+  between triangles (`features: angle`, the default for these) -- unless the
+  part names a `.sharp` file of them (`sharp`, below), which is then where they
+  come from, and the only place.
 
 What comes back is the quad mesh as faces of a solid -- one face per quad, not
 two triangles per quad. A quad whose four corners lie in a plane becomes a
@@ -49,16 +51,18 @@ import export_quadwild as qw  # noqa: E402
 
 # Raised whenever a change here, or in the pipeline imported from
 # `export_quadwild.py`, changes the parts this builds.
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 
 # The file extensions read as an exact shape, and those read as a triangle mesh.
 BREP_FORMATS = {".step": "step", ".stp": "step", ".iges": "iges", ".igs": "iges", ".brep": "brep"}
 MESH_FORMATS = {".stl": "stl", ".obj": "obj"}
 
-# The parameters of the `quadobj` export, which mean the same here, and the one
+# The parameters of the `quadobj` export, which mean the same here, and the two
 # only a part has. `features` has no fixed default: it is `brep` for an exact
 # shape and `angle` for a mesh, which has no edges to take feature lines from.
-DEFAULTS = dict(qw.DEFAULTS, features=None, planarTolerance=1e-5)
+# `sharp` is a `.sharp` file of feature lines for a mesh, relative to the
+# mesh's directory (see `read_sharp`).
+DEFAULTS = dict(qw.DEFAULTS, features=None, planarTolerance=1e-5, sharp=None)
 
 # How far apart two vertices of the quad mesh may be and still be one, relative
 # to the size of the part. QuadWild writes the mesh with its vertices shared;
@@ -123,52 +127,152 @@ def read_shape(path, kind):
     return shape
 
 
-def read_stl(path):
-    """`(vertices, triangles)` of an STL file, binary or ASCII, with the corners the triangles share welded."""
+def stl_triangles(path):
+    """Every triangle of an STL file, binary or ASCII, as its three corner points, in the file's order."""
     with open(path, "rb") as f:
         data = f.read()
-    corners = []
     count = struct.unpack_from("<I", data, 80)[0] if len(data) >= 84 else -1
     if count >= 0 and len(data) == 84 + 50 * count:
+        corners = []
         for i in range(count):
             values = struct.unpack_from("<12f", data, 84 + 50 * i)
             corners.append((values[3:6], values[6:9], values[9:12]))
-    else:
-        points = []
-        for line in data.decode("utf-8", errors="replace").splitlines():
-            fields = line.split()
-            if len(fields) == 4 and fields[0] == "vertex":
-                points.append(tuple(float(value) for value in fields[1:4]))
-        if len(points) % 3:
-            raise QuadmeshError("'%s' is not an STL file: its vertices do not make triangles" % os.path.basename(path))
-        corners = [tuple(points[i : i + 3]) for i in range(0, len(points), 3)]
-    return _weld_triangles(corners)
+        return corners
+    points = []
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        fields = line.split()
+        if len(fields) == 4 and fields[0] == "vertex":
+            points.append(tuple(float(value) for value in fields[1:4]))
+    if len(points) % 3:
+        raise QuadmeshError("'%s' is not an STL file: its vertices do not make triangles" % os.path.basename(path))
+    return [tuple(points[i : i + 3]) for i in range(0, len(points), 3)]
+
+
+def obj_triangles(path):
+    """Every face of an OBJ file fanned into triangles, as their corner points: `(triangles, polygons)`.
+
+    `polygons` is how many faces had more than three corners: a `.sharp` file
+    numbers the triangles of a mesh, and a polygon is not one until it is split,
+    which is ours to do and not the file's.
+    """
+    vertices, faces, _ = qw.read_obj(path)
+    corners = []
+    polygons = 0
+    for face in faces:
+        if len(face) > 3:
+            polygons += 1
+        for k in range(1, len(face) - 1):
+            corners.append((vertices[face[0]], vertices[face[k]], vertices[face[k + 1]]))
+    return corners, polygons
+
+
+def read_stl(path):
+    """`(vertices, triangles)` of an STL file, binary or ASCII, with the corners the triangles share welded."""
+    vertices, triangles, _ = weld_triangles(stl_triangles(path))
+    return vertices, triangles
 
 
 def read_mesh_obj(path):
     """`(vertices, triangles)` of an OBJ file, every polygon in it fanned into triangles."""
-    vertices, faces, _ = qw.read_obj(path)
-    corners = []
-    for face in faces:
-        for k in range(1, len(face) - 1):
-            corners.append((vertices[face[0]], vertices[face[k]], vertices[face[k + 1]]))
-    return _weld_triangles(corners)
+    vertices, triangles, _ = weld_triangles(obj_triangles(path)[0])
+    return vertices, triangles
 
 
-def _weld_triangles(corners):
+def weld_triangles(corners):
+    """`(vertices, triangles, welded)` of triangles given as corner points.
+
+    `triangles` are the ones with an area, as vertex indices; `welded` is every
+    triangle of `corners`, those without one included, as the indices its
+    corners were welded to -- which is what a `.sharp` record numbering the
+    file's triangles is read through.
+    """
     if not corners:
-        return [], []
+        return [], [], []
     extent = [
         max(c[i][k] for c in corners for i in range(3)) - min(c[i][k] for c in corners for i in range(3))
         for k in range(3)
     ]
     welder = qw.Welder(max(math.sqrt(sum(e * e for e in extent)) * 1e-7, 1e-12))
-    triangles = []
-    for triangle in corners:
-        a, b, c = (welder.add(*point) for point in triangle)
-        if a != b and b != c and c != a:
-            triangles.append((a, b, c))
-    return welder.points, triangles
+    welded = [tuple(welder.add(*point) for point in triangle) for triangle in corners]
+    triangles = [(a, b, c) for a, b, c in welded if a != b and b != c and c != a]
+    return welder.points, triangles, welded
+
+
+def read_sharp(path):
+    """The records of a `.sharp` file, as `[(kind, triangle, edge), ...]`.
+
+    QuadWild's own format (`LoadSharpFeatures`): the number of records, then one
+    `kind,triangle,edge,` per line -- `kind` 1 for a convex edge and 0 for a
+    concave one, `triangle` numbering the mesh's triangles from 0 in the order
+    of its file, and `edge` 0, 1 or 2, the edge from that triangle's corner
+    `edge` to the next. The trailing comma is optional here.
+    """
+    name = os.path.basename(path)
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = [line.strip() for line in f]
+    except OSError as e:
+        raise QuadmeshError("the .sharp file '%s' cannot be read: %s" % (path, e.strerror or e))
+    lines = [line for line in lines if line]
+    if not lines:
+        raise QuadmeshError("%s is empty: a .sharp file starts with the number of records in it" % name)
+    try:
+        count = int(lines[0])
+    except ValueError:
+        raise QuadmeshError("%s starts with '%s', not the number of records in it" % (name, lines[0]))
+    records = []
+    for number, line in enumerate(lines[1:], start=2):
+        fields = [field.strip() for field in line.rstrip(",").split(",")]
+        try:
+            kind, triangle, edge = (int(field) for field in fields)
+        except ValueError:
+            raise QuadmeshError(
+                "%s, line %d: '%s' is not a record: one is 'kind,triangle,edge,' (e.g. '1,12,0,')"
+                % (name, number, line)
+            )
+        if kind not in (0, 1) or triangle < 0 or edge not in (0, 1, 2):
+            raise QuadmeshError(
+                "%s, line %d: '%s' -- kind is 0 (concave) or 1 (convex), triangle a number from 0, "
+                "and edge 0, 1 or 2" % (name, number, line)
+            )
+        records.append((kind, triangle, edge))
+    if len(records) != count:
+        raise QuadmeshError("%s says it has %d records and has %d" % (name, count, len(records)))
+    return records
+
+
+def sharp_onto(records, welded, triangles, name="the .sharp file"):
+    """The records of a `.sharp` file, renumbered onto `triangles`, one per edge: `(records, skipped)`.
+
+    `records` number the triangles of the file the mesh was read from, every
+    one of them (`welded`); `triangles` are the ones that had an area, with
+    their corners welded, which is what QuadWild is handed. So a record is
+    carried by the edge it names, from one to the other: to the first of
+    `triangles` that has that edge. QuadWild marks the triangle across it
+    itself, so a second record of one edge, from the triangle on its other
+    side, is the same feature and is dropped. `skipped` counts the records
+    naming an edge that no triangle with an area has -- one with no length, or
+    one only a degenerate triangle had.
+    """
+    owner = {}
+    for t, triangle in enumerate(triangles):
+        for j in range(3):
+            a, b = triangle[j], triangle[(j + 1) % 3]
+            owner.setdefault((min(a, b), max(a, b)), (t, j))
+    carried = {}
+    skipped = 0
+    for kind, triangle, edge in records:
+        if triangle >= len(welded):
+            raise QuadmeshError(
+                "%s names triangle %d, and the mesh has %d (numbered from 0)" % (name, triangle, len(welded))
+            )
+        a, b = welded[triangle][edge], welded[triangle][(edge + 1) % 3]
+        key = (min(a, b), max(a, b))
+        if key not in owner:
+            skipped += 1
+            continue
+        carried.setdefault(key, (kind,) + owner[key])
+    return list(carried.values()), skipped
 
 
 # ---------------------------------------------------------------------------
@@ -563,6 +667,7 @@ def parameters(request):
         if key in DEFAULTS and value is not None:
             given[key] = value
     planar_tolerance = float(given.pop("planarTolerance", DEFAULTS["planarTolerance"]))
+    sharp = given.pop("sharp", None)
     # Checked as the export checks it; None is put back, for 'build' to decide
     # by what the file turns out to be.
     features = given.pop("features", None)
@@ -570,36 +675,76 @@ def parameters(request):
     if features is None:
         parsed["features"] = None
     parsed["planarTolerance"] = planar_tolerance
+    parsed["sharp"] = str(sharp) if sharp else None
     return parsed
 
 
 def build(request):
-    """The `output` of the part type: `{"shape": ...}`, or `{"exception": ...}` saying what went wrong."""
+    """The `output` of the part type: `{"shape": ..., "dependencies": [...]}`, or `{"exception": ...}`."""
     try:
         path = request.get("path")
         if not path:
             raise QuadmeshError("the part names no file: give it a 'path' (STEP, IGES, BREP, STL or OBJ)")
         kind, file_format = source_format(path)
         options = parameters(request)
-        features = options["features"] or ("brep" if kind == "brep" else "angle")
+        name = os.path.basename(path)
+        sharp_file = options["sharp"]
+        if sharp_file:
+            if kind == "brep":
+                raise QuadmeshError(
+                    "'sharp' names feature lines for a triangle mesh, and %s is an exact shape, whose feature lines "
+                    "are its own edges ('features: brep', with 'featureAngle'); leave 'sharp' out" % name
+                )
+            if options["features"] is not None:
+                raise QuadmeshError(
+                    "'sharp' and 'features' are two answers to where the feature lines come from: give one of them"
+                )
+            features = "sharp"
+        else:
+            features = options["features"] or ("brep" if kind == "brep" else "angle")
         if features == "brep" and kind == "mesh":
             raise QuadmeshError(
                 "'features: brep' takes the feature lines from a shape's edges, and %s is a mesh, which has none: "
-                "use 'angle' or 'none'" % os.path.basename(path)
+                "use 'angle' or 'none', or name a .sharp file of them in 'sharp'" % name
             )
 
         sharp = None
+        dependencies = []
         if kind == "brep":
             shape = read_shape(path, file_format)
             vertices, triangles, edges = qw.tessellate(shape, options["tolerance"], options["angularTolerance"])
             if features == "brep":
                 sharp = qw.sharp_records(vertices, triangles, edges, options["featureAngle"])
-        elif file_format == "stl":
-            vertices, triangles = read_stl(path)
         else:
-            vertices, triangles = read_mesh_obj(path)
+            if file_format == "stl":
+                corners, polygons = stl_triangles(path), 0
+            else:
+                corners, polygons = obj_triangles(path)
+            vertices, triangles, welded = weld_triangles(corners)
+            if sharp_file:
+                # Reported whether or not it is there, so that PartCAD keys
+                # the part on it from now on: editing it, or adding it, builds
+                # the part again (see `reportsDependencies` in partcad.yaml).
+                dependencies.append(sharp_file)
+                if polygons:
+                    raise QuadmeshError(
+                        "%s has %d faces of more than three corners, and a .sharp file numbers triangles: "
+                        "split them in the file, so that its triangles are numbered as the .sharp file means"
+                        % (name, polygons)
+                    )
+                sharp_path = os.path.join(os.path.dirname(os.path.abspath(path)), sharp_file)
+                sharp, skipped = sharp_onto(read_sharp(sharp_path), welded, triangles, os.path.basename(sharp_file))
+                if skipped:
+                    sys.stderr.write(
+                        "%s: %d record(s) of %s name an edge of no length, or of a triangle with no area, "
+                        "and were left out\n" % (name, skipped, os.path.basename(sharp_file))
+                    )
+        if sharp and options["remesh"]:
+            soft = qw.soft_features(vertices, triangles, sharp)
+            if soft:
+                sys.stderr.write(qw.soft_warning(name, soft, len(sharp)) + "\n")
         if not triangles:
-            raise QuadmeshError("%s has no faces to remesh" % os.path.basename(path))
+            raise QuadmeshError("%s has no faces to remesh" % name)
 
         feature_angle = -1.0 if features == "none" else options["featureAngle"]
         work = tempfile.mkdtemp(prefix="pc-quadmesh-")
@@ -623,11 +768,11 @@ def build(request):
             shutil.rmtree(work, ignore_errors=True)
 
         shape, report = build_brep(quad_vertices, faces, options["planarTolerance"])
-        for warning in warnings(os.path.basename(path), faces, report):
+        for warning in warnings(name, faces, report):
             # PartCAD reports what a part type's script writes to stderr as a
             # warning: so only what is one is written there.
             sys.stderr.write(warning + "\n")
-        return {"shape": shape}
+        return {"shape": shape, "dependencies": dependencies}
     except (QuadmeshError, qw.QuadwildError) as e:
         return {"exception": str(e)}
 

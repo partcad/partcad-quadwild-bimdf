@@ -44,10 +44,9 @@ env:
   # uses it as a registry that must answer (see "Publish"). The Dockerfile is
   # the one that decides.
   BASE_IMAGE: ghcr.io/partcad/partcad-container-python
-  # The interpreter of the base image, and so of the sandbox PartCAD builds in
-  # this image. PartCAD's own default; this package declares no
-  # `pythonVersion`, so a different value here would produce an image nothing
-  # asks for.
+  # The interpreter of the base image, which `container:` runs the scripts on
+  # as it is. PartCAD's own default, so the shapes the scripts hand back are
+  # read by a PartCAD whose wrappers were written against it.
   PYTHON_VERSION: "3.11"
   # What the end-to-end export installs: the latest release, which is what a
   # user has. Pin it here (`partcad==0.10.43`) to hold the test still.
@@ -55,9 +54,8 @@ env:
   # The export type and the object the end-to-end export writes.
   EXPORT_TYPE: //pub/feature/remesh/quadwild-bimdf:quadobj
   EXPORT_OBJECT: ":bracket"
-  # The parts of the `quadmesh` type the end-to-end build makes, each with the
-  # file it is made from: one from a STEP file, one from an STL mesh.
-  QUADMESH_PARTS: "bracket_quads:bracket.step torus_quads:torus.stl"
+  # The parts of the `quadmesh` type the end-to-end build makes, and how each
+  # is checked, are listed in `.github/quadmesh-parts`.
 
 jobs:
   # Seconds, not the half hour a build takes: whether the pin names what this
@@ -88,7 +86,7 @@ jobs:
         run: |
           FOUND=0
           FAILED=0
-          for PINNED in $(grep -oE "dockerImage: *[^ ]+" partcad.yaml | sed 's/^dockerImage: *//'); do
+          for PINNED in $(grep -oE "^ *(container|dockerImage): *[^ ]+" partcad.yaml | sed -E 's/^ *(container|dockerImage): *//'); do
             FOUND=$((FOUND + 1))
             if [ "${PINNED}" != "${IMAGE}:${TAG}" ]; then
               echo "partcad.yaml pins '${PINNED}' but this builds '${IMAGE}:${TAG}'." >&2
@@ -100,10 +98,28 @@ jobs:
             exit 1
           fi
           if [ "${FAILED}" -ne 0 ]; then
-            echo "Run ./image-tag.sh and update every 'dockerImage:' line to ${IMAGE}:<its output>." >&2
+            echo "Run ./image-tag.sh and update every 'container:' line to ${IMAGE}:<its output>." >&2
             exit 1
           fi
           echo "partcad.yaml and the build agree on ${IMAGE}:${TAG}."
+
+      # The source the Dockerfile compiles has to be the snapshot of the commit
+      # `sources/upstream.env` names, made the way `sources/fetch.sh` makes it,
+      # and named by digest: a tag alone would compile whatever was pushed
+      # under it. The digest itself is held to its content by the build, which
+      # pulls by it.
+      - name: The source pin is the snapshot of the pinned commit
+        run: |
+          WANT="ghcr.io/partcad/partcad-quadwild-bimdf-src:$(sources/tag.sh)"
+          PINNED="$(sed -n 's/^ARG QUADWILD_BIMDF_SOURCE=//p' Dockerfile)"
+          case "${PINNED}" in
+            "${WANT}"@sha256:*)
+              echo "The Dockerfile compiles ${PINNED}." ;;
+            *)
+              echo "The Dockerfile compiles '${PINNED}', and the snapshot of sources/upstream.env is ${WANT}@<digest>." >&2
+              echo "Push the change to sources/ first: the Sources workflow publishes it and says what to pin." >&2
+              exit 1 ;;
+          esac
 
       # Only `main` publishes, and a pull request never does. The nightly run
       # publishes `latest-<arch>` alone (see "Publish").
@@ -148,6 +164,16 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      # The build pulls the source snapshot and the base image from GHCR. Both
+      # are public; signing in is what keeps an anonymous pull's rate limit, and
+      # a package not yet made public, from failing a build of this repository.
+      - name: Log in to the registry, to pull
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       # Built into the runner's own Docker rather than pushed straight from the
       # builder, because the next step has to run it before anything is
       # published. The Dockerfile verifies the image as it builds it: the base
@@ -155,8 +181,10 @@ jobs:
       # QuadWild.
       #
       # The cache is per architecture and keeps every stage (`mode=max`), so
-      # the compile is only redone when the Dockerfile, the commit it pins or
-      # the base image changes.
+      # the compile is only redone when the Dockerfile, the snapshot it pins or
+      # the base image changes. Nothing in it is fetched from QuadWild's
+      # upstream hosts: the source is the snapshot, and the compile has no
+      # network.
       - name: Build
         uses: docker/build-push-action@v6
         with:
@@ -183,19 +211,18 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The image as PartCAD uses it: a released PartCAD, its `docker` sandbox,
-      # and this package's export of the example part. PartCAD looks for the
-      # pinned tag with this machine's architecture appended, and uses a local
-      # image of that name without asking a registry -- so this exports through
-      # the image built a step ago, under the name users will pull it by.
+      # The image as PartCAD uses it: a released PartCAD running this package's
+      # export of the example part in the `container:` the package names, as
+      # the image is -- nothing installed into it. PartCAD looks for the pinned
+      # tag with this machine's architecture appended, and uses a local image of
+      # that name without asking a registry -- so this exports through the image
+      # built a step ago, under the name users will pull it by.
       #
       # `shell: bash` spelled out, because that is what adds `-o pipefail`:
       # without it the step's result is `tee`'s, which succeeds after a failed
       # export.
       - name: Export through PartCAD
         shell: bash
-        env:
-          PC_PYTHON_SANDBOX: docker
         run: |
           python -m pip install --quiet "${PARTCAD_PIP}"
           pc --no-ansi version
@@ -212,12 +239,10 @@ jobs:
       # volume of the file it was made from.
       - name: Build the quadmesh parts through PartCAD
         shell: bash
-        env:
-          PC_PYTHON_SANDBOX: docker
         run: |
           cd examples
-          for PART in ${QUADMESH_PARTS}; do
-            pc --no-ansi export -t step -O ./out ":${PART%%:*}" 2>&1 | tee -a ../parts.log
+          grep -vE '^ *(#|$)' ../.github/quadmesh-parts | while read -r PART _; do
+            pc --no-ansi export -t step -O ./out ":${PART}" < /dev/null 2>&1 | tee -a ../parts.log
           done
 
       - name: The parts are solids of quads
@@ -225,10 +250,11 @@ jobs:
         run: |
           python -m pip install --quiet cadquery-ocp-novtk==7.9.3.1.1
           FAILED=0
-          for PART in ${QUADMESH_PARTS}; do
-            echo "${PART%%:*}:"
-            python .github/check_part.py "examples/out/${PART%%:*}.step" "examples/${PART#*:}" || FAILED=1
-          done
+          while read -r PART SOURCE OPTIONS; do
+            echo "${PART}:"
+            # shellcheck disable=SC2086 # the options are words
+            python .github/check_part.py "examples/out/${PART}.step" "examples/${SOURCE}" ${OPTIONS} || FAILED=1
+          done < <(grep -vE '^ *(#|$)' .github/quadmesh-parts)
           exit "${FAILED}"
 
       - name: Keep the export

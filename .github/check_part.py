@@ -7,14 +7,18 @@
 """Whether a part the `quadmesh` type built is a solid of quad faces, the shape of the file it was built from.
 
     check_part.py <the part, exported as STEP> <the file it was built from: STEP or STL>
+                  [--sharp <the .sharp file it named>] [--volume <how far its volume may be off, as a fraction>]
 
 `pc export` succeeding says the part type ran; this says what it built is what
 the type promises: one valid solid, made of faces that are each one quad --
 planar, or bilinear where the quad is not -- and the size and volume of what it
-was made from, within what remeshing moves a surface by. Runs on the Python
-PartCAD was installed into, which has OCP.
+was made from, within what remeshing moves a surface by. Given the `.sharp` file
+the part named, it also says the feature lines in it were followed: that edges
+of the part run along the whole of them. Runs on a Python with OCP.
 """
 
+import argparse
+import math
 import struct
 import sys
 
@@ -23,17 +27,24 @@ from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepGProp import BRepGProp
 from OCP.GeomAbs import GeomAbs_BSplineSurface, GeomAbs_Plane
+from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.GProp import GProp_GProps
 from OCP.STEPControl import STEPControl_Reader
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID
-from OCP.TopExp import TopExp_Explorer
+from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopoDS import TopoDS
+from OCP.TopTools import TopTools_IndexedMapOfShape
 
 # How far the result may be from its source: QuadWild remeshes the surface and
 # smooths the result back onto it, so it is close, not exact.
 VOLUME = 0.03
 EXTENT = 0.02
+
+# How close to a feature line (mm) both ends of an edge have to be for it to run
+# along it, and how much of the lines' length such edges have to add up to.
+ON_FEATURE = 0.01
+FEATURE_COVERED = 0.95
 
 
 def read_step(path):
@@ -42,6 +53,54 @@ def read_step(path):
         raise SystemExit("%s could not be read as STEP" % path)
     reader.TransferRoots()
     return reader.OneShape()
+
+
+def stl_triangles(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    count = struct.unpack_from("<I", data, 80)[0]
+    triangles = []
+    for i in range(count):
+        values = struct.unpack_from("<12f", data, 84 + 50 * i)
+        triangles.append((values[3:6], values[6:9], values[9:12]))
+    return triangles
+
+
+def feature_segments(stl_path, sharp_path):
+    """The segments a `.sharp` file names, as pairs of points of the STL it numbers the triangles of."""
+    triangles = stl_triangles(stl_path)
+    with open(sharp_path) as f:
+        lines = [line.strip() for line in f if line.strip()]
+    segments = []
+    for line in lines[1:]:
+        _, t, e = (int(field) for field in line.rstrip(",").split(","))
+        segments.append((triangles[t][e], triangles[t][(e + 1) % 3]))
+    return segments
+
+
+def distance_to_segment(p, segment):
+    a, b = segment
+    ab = [b[k] - a[k] for k in range(3)]
+    ap = [p[k] - a[k] for k in range(3)]
+    length2 = sum(x * x for x in ab)
+    s = max(0.0, min(1.0, sum(ab[k] * ap[k] for k in range(3)) / length2)) if length2 else 0.0
+    return math.sqrt(sum((ap[k] - s * ab[k]) ** 2 for k in range(3)))
+
+
+def length_along(part, segments):
+    """How long the part's edges are that run along `segments`, both their ends within ON_FEATURE of one."""
+    edges = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(part, TopAbs_EDGE, edges)
+    total = 0.0
+    for i in range(1, edges.Extent() + 1):
+        edge = TopoDS.Edge_s(edges.FindKey(i))
+        ends = []
+        for vertex in (TopExp.FirstVertex_s(edge), TopExp.LastVertex_s(edge)):
+            point = BRep_Tool.Pnt_s(vertex)
+            ends.append((point.X(), point.Y(), point.Z()))
+        if all(min(distance_to_segment(p, s) for s in segments) <= ON_FEATURE for p in ends):
+            total += math.dist(ends[0], ends[1])
+    return total
 
 
 def stl_volume_and_extent(path):
@@ -73,7 +132,7 @@ def volume_and_extent(shape):
     return properties.Mass(), [xmax - xmin, ymax - ymin, zmax - zmin]
 
 
-def main(part_path, source_path):
+def main(part_path, source_path, sharp_path=None, volume_tolerance=VOLUME):
     part = read_step(part_path)
     if source_path.lower().endswith(".stl"):
         want_volume, want_extent = stl_volume_and_extent(source_path)
@@ -132,11 +191,21 @@ def main(part_path, source_path):
         failures.append("%d faces are neither planar nor bilinear" % other_surfaces)
     if not_quads > faces * 0.01:
         failures.append("%d of %d faces are not quads" % (not_quads, faces))
-    if abs(volume - want_volume) > VOLUME * abs(want_volume):
+    if abs(volume - want_volume) > volume_tolerance * abs(want_volume):
         failures.append("the volume is %.2f, the source's %.2f" % (volume, want_volume))
     for axis, (got, want) in enumerate(zip(extent, want_extent)):
         if abs(got - want) > EXTENT * want:
             failures.append("the part spans %.3f along axis %d, its source %.3f" % (got, axis, want))
+    if sharp_path:
+        segments = feature_segments(source_path, sharp_path)
+        want = sum(math.dist(a, b) for a, b in segments)
+        along = length_along(part, segments)
+        print("edges along the %d feature segments: %.2f mm of %.2f mm" % (len(segments), along, want))
+        if along < FEATURE_COVERED * want:
+            failures.append(
+                "edges of the part run along %.2f mm of the %.2f mm of feature lines %s names"
+                % (along, want, sharp_path)
+            )
     if failures:
         print("The part is not a quad solid of its source:\n  " + "\n  ".join(failures), file=sys.stderr)
         return 1
@@ -144,4 +213,10 @@ def main(part_path, source_path):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1], sys.argv[2]))
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("part")
+    parser.add_argument("source")
+    parser.add_argument("--sharp")
+    parser.add_argument("--volume", type=float, default=VOLUME)
+    arguments = parser.parse_args()
+    sys.exit(main(arguments.part, arguments.source, arguments.sharp, arguments.volume))

@@ -3,7 +3,7 @@
 # The tag this package's image is published and pinned under: a hash of what it
 # is built from, not a version.
 #
-# A content tag is immutable, so the `dockerImage:` pin in `partcad.yaml` keeps
+# A content tag is immutable, so the `container:` pin in `partcad.yaml` keeps
 # meaning one image when the Dockerfile is next edited; a branch that edits the
 # image publishes a new tag rather than replacing the one everything else uses;
 # and merging that branch builds the same tag it did.
@@ -17,8 +17,8 @@ cd "$(dirname "$0")"
 
 # The Python version is an input as much as the Dockerfile is: it decides which
 # base image this is built on, and two images built for two versions are not the
-# same image however identical the Dockerfile was. The QuadWild commit is not
-# listed separately because the Dockerfile pins it.
+# same image however identical the Dockerfile was. The QuadWild source is not
+# listed separately because the Dockerfile pins its snapshot, by digest.
 PYTHON_VERSION="${PYTHON_VERSION:-3.11}"
 
 # sha256sum on Linux, shasum on macOS, which does not ship the former.

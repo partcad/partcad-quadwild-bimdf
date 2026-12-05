@@ -289,6 +289,110 @@ def test_feature_lines_from_edges_are_refused_for_a_mesh(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Feature lines from a .sharp file
+# ---------------------------------------------------------------------------
+
+
+def _write_stl(path, triangles):
+    with open(path, "wb") as f:
+        f.write(b" " * 80 + struct.pack("<I", len(triangles)))
+        for triangle in triangles:
+            f.write(struct.pack("<12fH", 0, 0, 0, *triangle[0], *triangle[1], *triangle[2], 0))
+
+
+def _tetrahedron_with_a_sliver():
+    """The tetrahedron with a triangle of no area second in the file: what renumbers the rest."""
+    tetrahedron = _tetrahedron()
+    a, b = tetrahedron[0][0], tetrahedron[0][2]
+    return [tetrahedron[0], (a, a, b)] + tetrahedron[1:]
+
+
+def test_a_sharp_file_is_read_with_or_without_its_trailing_commas(tmp_path):
+    path = tmp_path / "m.sharp"
+    path.write_text("3\n1,0,0,\n0,2,1\n\n1, 3, 2,\n")
+    assert pq.read_sharp(str(path)) == [(1, 0, 0), (0, 2, 1), (1, 3, 2)]
+    path.write_text("0\n")
+    assert pq.read_sharp(str(path)) == []
+
+
+@pytest.mark.parametrize(
+    "text, said",
+    [
+        ("", "is empty"),
+        ("two\n1,0,0,\n", "not the number of records"),
+        ("2\n1,0,0,\n", "says it has 2 records and has 1"),
+        ("1\n1,0\n", "line 2: '1,0' is not a record"),
+        ("1\n2,0,0,\n", "kind is 0 (concave) or 1 (convex)"),
+        ("1\n1,0,3,\n", "edge 0, 1 or 2"),
+        ("1\n1,-1,0,\n", "triangle a number from 0"),
+    ],
+)
+def test_a_sharp_file_that_is_not_one_says_what_is_wrong_and_where(tmp_path, text, said):
+    path = tmp_path / "m.sharp"
+    path.write_text(text)
+    with pytest.raises(pq.QuadmeshError) as raised:
+        pq.read_sharp(str(path))
+    assert said in str(raised.value) and "m.sharp" in str(raised.value)
+
+
+def test_sharp_records_are_carried_onto_the_welded_mesh_by_the_edge_they_name():
+    vertices, triangles, welded = pq.weld_triangles(_tetrahedron_with_a_sliver())
+    assert len(vertices) == 4 and len(triangles) == 4 and len(welded) == 5
+    records, skipped = pq.sharp_onto(
+        [
+            # The file's third triangle is the mesh's second; the edge a-b it
+            # names is the mesh's first triangle's edge 2, the first to have it.
+            (1, 2, 0),
+            # The same edge, from the triangle across it: one feature, one record.
+            (1, 0, 2),
+            # The sliver's edge from a to a has no length; it is left out.
+            (0, 1, 0),
+            # The file's last triangle (b, c, d), edge c-d: the mesh's third
+            # triangle has it first, as its edge 1.
+            (0, 4, 1),
+        ],
+        welded,
+        triangles,
+    )
+    assert records == [(1, 0, 2), (0, 2, 1)]
+    assert skipped == 1
+    with pytest.raises(pq.QuadmeshError) as raised:
+        pq.sharp_onto([(1, 5, 0)], welded, triangles, "m.sharp")
+    assert "m.sharp names triangle 5, and the mesh has 5" in str(raised.value)
+
+
+def test_sharp_is_a_parameter_of_its_own():
+    assert pq.parameters({"config": {}})["sharp"] is None
+    options = pq.parameters({"config": {"sharp": "a.sharp"}, "parameters": {"sharp": "edges/b.sharp"}})
+    assert options["sharp"] == "edges/b.sharp"
+    assert options["features"] is None
+
+
+def test_a_sharp_file_is_refused_where_it_cannot_mean_what_it_says(tmp_path):
+    stl = tmp_path / "m.stl"
+    _write_stl(stl, _tetrahedron())
+    (tmp_path / "m.sharp").write_text("1\n1,0,0,\n")
+
+    both = pq.build({"path": str(stl), "config": {"sharp": "m.sharp", "features": "angle"}})
+    assert "give one of them" in both["exception"]
+
+    shape = pq.build({"path": str(tmp_path / "m.step"), "config": {"sharp": "m.sharp"}})
+    assert "exact shape" in shape["exception"] and "featureAngle" in shape["exception"]
+
+    polygons = tmp_path / "q.obj"
+    polygons.write_text("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nf 1 2 3 4\nf 1 2 5\n")
+    split = pq.build({"path": str(polygons), "config": {"sharp": "m.sharp"}})
+    assert "1 faces of more than three corners" in split["exception"]
+
+    missing = pq.build({"path": str(stl), "config": {"sharp": "nowhere.sharp"}})
+    assert "'%s' cannot be read" % (tmp_path / "nowhere.sharp") in missing["exception"]
+
+    (tmp_path / "m.sharp").write_text("1\n1,4,0,\n")
+    beyond = pq.build({"path": str(stl), "config": {"sharp": "m.sharp"}, "parameters": {}})
+    assert "names triangle 4, and the mesh has 4" in beyond["exception"]
+
+
+# ---------------------------------------------------------------------------
 # The whole part, with stand-ins for the programs
 # ---------------------------------------------------------------------------
 
@@ -311,6 +415,8 @@ def programs(tmp_path, monkeypatch):
         import os
         import shutil
         open(os.path.join(os.path.dirname(sys.argv[0]), "arguments"), "w").write(" ".join(sys.argv[1:]))
+        if "mesh.sharp" in sys.argv:
+            shutil.copy("mesh.sharp", os.path.dirname(sys.argv[0]))
         shutil.copy(sys.argv[1], "mesh_rem_p0.obj")
         for ext in ("patch", "corners", "feature", "c_feature"):
             open("mesh_rem_p0." + ext, "w").close()
@@ -380,6 +486,69 @@ def test_an_stl_file_becomes_a_solid_of_quads(tmp_path, programs):
     assert _volume(shape) == pytest.approx(1 / 6)
     # And 'features: angle' for a mesh: QuadWild finds its own.
     assert "mesh.sharp" not in (programs / "arguments").read_text()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in programs are scripts with a shebang")
+def test_a_mesh_takes_its_feature_lines_from_the_sharp_file_it_names(tmp_path, programs):
+    path = tmp_path / "tetra.stl"
+    _write_stl(path, _tetrahedron_with_a_sliver())
+    (tmp_path / "edges").mkdir()
+    (tmp_path / "edges" / "tetra.sharp").write_text("3\n1,2,0,\n1,0,2,\n0,4,1,\n")
+    output = pq.build({"path": str(path), "config": {"sharp": "edges/tetra.sharp"}, "parameters": {}})
+    assert "exception" not in output, output
+    shape = output["shape"]
+    assert shape.ShapeType() == TopAbs_SOLID and _valid(shape)
+    assert _volume(shape) == pytest.approx(1 / 6)
+    # QuadWild is handed the records renumbered onto the mesh it is given, one
+    # per edge -- and that file alone decides, angle detection being off.
+    assert (programs / "arguments").read_text().endswith(" mesh.sharp")
+    assert (programs / "mesh.sharp").read_text() == "2\n1,0,2,\n0,2,1,\n"
+    # And PartCAD is told the part was read from it too, as the part named it.
+    assert output["dependencies"] == ["edges/tetra.sharp"]
+
+
+def _flat_octahedron(height=0.1):
+    """An octahedron squashed flat: its rim a sharp edge, the meridians of its top and bottom soft ones."""
+    px, nx, py, ny = (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, -1.0, 0.0)
+    top, bottom = (0.0, 0.0, height), (0.0, 0.0, -height)
+    return [
+        (px, py, top),
+        (py, nx, top),
+        (nx, ny, top),
+        (ny, px, top),
+        (py, px, bottom),
+        (nx, py, bottom),
+        (ny, nx, bottom),
+        (px, ny, bottom),
+    ]
+
+
+def test_feature_lines_softer_than_quadwild_remeshes_are_counted():
+    vertices, triangles, _ = pq.weld_triangles(_flat_octahedron())
+    # The first triangle's edge 1 is a meridian of the top: its faces meet at
+    # about 11 degrees. Its edge 0 is the rim, where they meet at about 164.
+    assert pq.qw.soft_features(vertices, triangles, [(1, 0, 1)]) == 1
+    assert pq.qw.soft_features(vertices, triangles, [(1, 0, 0)]) == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in programs are scripts with a shebang")
+def test_a_sharp_file_softer_than_quadwild_remeshes_is_warned_about(tmp_path, programs, capsys):
+    path = tmp_path / "flat.stl"
+    _write_stl(path, _flat_octahedron())
+    (tmp_path / "flat.sharp").write_text("2\n1,0,1,\n1,0,0,\n")
+    assert "exception" not in pq.build({"path": str(path), "config": {"sharp": "flat.sharp"}, "parameters": {}})
+    said = capsys.readouterr().err
+    assert "1 of the 2 feature segments of flat.stl" in said and "'remesh: false'" in said
+    kept = pq.build({"path": str(path), "config": {"sharp": "flat.sharp", "remesh": False}, "parameters": {}})
+    assert "exception" not in kept
+    assert "feature segments" not in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in programs are scripts with a shebang")
+def test_a_part_with_no_sharp_file_reports_no_other_file(tmp_path, programs):
+    path = tmp_path / "tetra.stl"
+    _write_stl(path, _tetrahedron())
+    assert pq.build({"path": str(path), "config": {}, "parameters": {}})["dependencies"] == []
 
 
 def test_a_failing_program_fails_the_part_with_what_it_said(tmp_path, monkeypatch):

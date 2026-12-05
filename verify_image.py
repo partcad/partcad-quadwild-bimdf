@@ -17,10 +17,13 @@ on top of it, the way `export_quadwild.py` uses it:
   feature lines itself, once reading them from a `.sharp` file, the two ways
   the export runs it;
 * `quad_from_patches` quantizes with the Bi-MDF solver (no Gurobi in here) and
-  writes a mesh of quads only, the size of the cube it was given.
+  writes a mesh of quads only, the size of the cube it was given;
+* the image's own interpreter -- the one `container:` runs the scripts with,
+  installing nothing -- imports OCP and builds a solid with it, and has zstd,
+  which PartCAD's wrapper protocol compresses shapes with.
 
-Standard library only: this runs on the image's own interpreter, which has
-nothing else installed. The cube is small on purpose: the whole check takes
+The standard library and those two only: this runs on the image's interpreter
+as it will be at run time. The cube is small on purpose: the whole check takes
 seconds, and a cube is still a mesh with corners, feature lines and patches.
 """
 
@@ -176,8 +179,29 @@ def remesh(work, vertices, triangles, records):
     return points, faces, prep_seconds, quad_seconds
 
 
-def main():
+def python_packages():
+    """What is wrong with what the scripts import from this interpreter, as a list of failures."""
+    try:
+        from backports.zstd import compress, decompress
+        from OCP.BRepGProp import BRepGProp
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+        from OCP.GProp import GProp_GProps
+    except ImportError as e:
+        return ["the interpreter cannot import what the scripts need: %s" % e]
+    properties = GProp_GProps()
+    BRepGProp.VolumeProperties_s(BRepPrimAPI_MakeBox(1.0, 2.0, 3.0).Shape(), properties)
     failures = []
+    if abs(properties.Mass() - 6.0) > 1e-9:
+        failures.append("OCP says a 1 x 2 x 3 box has a volume of %r" % properties.Mass())
+    if decompress(compress(b"partcad" * 100)) != b"partcad" * 100:
+        failures.append("zstd does not read back what it wrote")
+    if not failures:
+        print("OCP and zstd import, and OCP builds a solid")
+    return failures
+
+
+def main():
+    failures = python_packages()
     for program in ("quadwild", "quad_from_patches"):
         if not shutil.which(program):
             failures.append("'%s' is not on PATH" % program)

@@ -14,6 +14,7 @@ docs:
     pc export -t //pub/feature/remesh/quadwild-bimdf:quadobj -O ./ :bracket
     pc export -t step -O ./ :bracket_quads
     pc info :torus_quads
+    pc export -t step -O ./ :torus_ringed
     ```
 
 parts:
@@ -38,4 +39,23 @@ parts:
     type: //pub/feature/remesh/quadwild-bimdf:quadmesh
     path: torus.stl
     desc: A faceted torus, remeshed into quads.
+    quadSize: 1.5
+
+  # The same torus, with its feature lines named rather than found: the two
+  # rings round its equator, outside and in -- 36 edges of the STL each --
+  # listed in `torus.sharp`, in QuadWild's own format (see `sharp` in the
+  # package's `partcad.yaml`). A torus has no edge an angle would find, so
+  # without the file the patches go where QuadWild likes; with it, two edge
+  # loops of the quad mesh run exactly round the equator.
+  #
+  # `remesh: false`, because the rings are soft: the faces either side of them
+  # meet at 20 degrees, and QuadWild's own remesh drops every feature line
+  # under 25 whatever it is handed. This triangulation is even enough to work
+  # on as it is.
+  torus_ringed:
+    type: //pub/feature/remesh/quadwild-bimdf:quadmesh
+    path: torus.stl
+    sharp: torus.sharp
+    remesh: false
+    desc: The faceted torus remeshed into quads, with an edge loop round each of its equators.
     quadSize: 1.5

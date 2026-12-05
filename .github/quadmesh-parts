@@ -1,0 +1,11 @@
+# The `quadmesh` parts of `examples/` that the Image workflow builds through
+# PartCAD, in the image it has just built, and then checks with `check_part.py`:
+# one per line, the part, the file in `examples/` it is made from, and any
+# options of `check_part.py` beyond the two files.
+bracket_quads bracket.step
+torus_quads torus.stl
+# Its rings are checked to be edges of the part. It is made without QuadWild's
+# remesh, from a triangulation as coarse as its quads, and QuadWild lands the
+# vertices of that up to a quarter of a millimetre inside it: 4% of the volume,
+# where the remeshed torus loses 2%.
+torus_ringed torus.stl --sharp examples/torus.sharp --volume 0.05

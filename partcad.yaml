@@ -24,7 +24,8 @@ desc: |
   bilinear face where the quad is not planar -- sharing its edges.
 
   QuadWild with Bi-MDF is GPL-3.0 and runs as a separate program, in this
-  package's image; nothing of it is part of PartCAD.
+  package's image, which needs a container runtime; nothing of it is part of
+  PartCAD.
 
 docs:
   usage: |
@@ -46,18 +47,6 @@ docs:
             quadSize: 2
     ```
 
-# What the script imports. It is handed the shape as OpenCASCADE's, so OCP is
-# what it needs, and nothing else: the two programs it runs are native and are
-# not pip's to install.
-#
-# Here even though the image below is what the export runs in wherever a
-# container runtime answers, and that is the contract rather than a
-# belt-and-braces: `dockerImage` says where this runs *best*, not where it runs
-# at all. A host with the programs installed runs this package in a conda or
-# venv sandbox like any other.
-pythonRequirements:
-  - cadquery-ocp-novtk==7.9.3.1.1
-
 export:
   quadobj:
     desc: |
@@ -66,16 +55,21 @@ export:
     path: export_quadwild.py
     extension: obj
 
-    # Where this runs best, and the reason this package can promise a quad mesh
-    # on a machine that has nothing installed: the image carries `quadwild` and
-    # `quad_from_patches`, built for amd64 and arm64.
+    # Where this runs, and the reason this package can promise a quad mesh on a
+    # machine that has nothing installed: the image carries `quadwild` and
+    # `quad_from_patches`, built for amd64 and arm64, and OCP, which is all the
+    # script imports. PartCAD runs the script in it as it is -- it builds no
+    # sandbox there and installs nothing, at the first export or any other --
+    # so a machine's first export costs the pull and nothing else. There is no
+    # fallback: a machine with no container runtime cannot run this, and
+    # PartCAD says so, naming the image.
     #
     # The tag is a hash of what the image is built from rather than a version
     # (`image-tag.sh`). It is immutable, so this pin keeps meaning one image when
     # the Dockerfile is next edited, and the workflow refuses to build an image
     # this line does not name. PartCAD appends the machine's architecture before
     # pulling, so one line covers both.
-    dockerImage: ghcr.io/partcad/partcad-quadwild-bimdf:1b8cd9bbbefa
+    container: ghcr.io/partcad/partcad-quadwild-bimdf:6b9a94343aac
 
     # Triangulating the shape for QuadWild, in millimetres and radians. QuadWild
     # remeshes what it is given (`remesh` below), so this only has to be fine
@@ -91,12 +85,17 @@ export:
     #   none  -- no feature lines at all, for organic shapes.
     features: brep
     # 0 makes every edge of the part a feature line, the tangent edge where a
-    # fillet meets a face included.
+    # fillet meets a face included -- with `remesh: false`. QuadWild's own
+    # remesh keeps no feature line whose faces meet at less than 25 degrees, a
+    # value of its own that nothing sets, so with it anything under 25 here
+    # means 25. The export warns when that drops part of a feature line.
     featureAngle: 35
 
     # Whether QuadWild remeshes the triangles first, which makes it robust to the
     # long thin triangles a CAD triangulation is made of. Off keeps every detail
-    # of the triangulation and is rarely what you want.
+    # of the triangulation and is rarely what you want -- except to keep a
+    # feature line whose faces meet at less than 25 degrees, which the remesh
+    # drops (see `featureAngle`).
     remesh: true
 
     # Regularity against isometry, from 0 (as regular a layout as possible) up to
@@ -136,10 +135,11 @@ partTypes:
     # `<part name>.step`. Any of the formats above may be named in `path`; the
     # extension says which it is.
     extension: step
-    # The same sandbox as the export: OCP, in the image that has the programs.
-    pythonRequirements:
-      - cadquery-ocp-novtk==7.9.3.1.1
-    dockerImage: ghcr.io/partcad/partcad-quadwild-bimdf:1b8cd9bbbefa
+    # The same image as the export, run the same way.
+    container: ghcr.io/partcad/partcad-quadwild-bimdf:6b9a94343aac
+    # A part may name a `.sharp` file beside it (below), which PartCAD then
+    # keys the part on as well as on the mesh: editing either rebuilds it.
+    reportsDependencies: true
 
     # A part of this type takes every parameter of `quadobj` above, with the
     # same meaning and default, either as a key of its own declaration or in
@@ -149,9 +149,23 @@ partTypes:
     #                    `angle` for STL and OBJ, which have no edges to take;
     #                    `none` for no feature lines at all.
     #
-    # and one more, only a part has:
+    # and two more, only a part has:
     #
     #   planarTolerance -- how far (mm) a quad's corners may be from a plane and
     #                    still make a planar face, rather than a bilinear one.
     #                    A plane is what a flat region should be made of, and
     #                    QuadWild writes six decimals. Default 1e-5.
+    #   sharp         -- a `.sharp` file of feature lines for a triangle mesh
+    #                    (STL, or an OBJ of triangles), in QuadWild's own format,
+    #                    relative to the mesh's directory: a count, then one
+    #                    `<type>,<triangle>,<edge>,` line per feature edge, with
+    #                    triangles numbered in the file's order from 0, edge `e`
+    #                    running from its corner `e` to `e+1`, and type 1 for
+    #                    convex, 0 for concave. The feature lines are then those
+    #                    and only those, as they are with `features: brep`;
+    #                    `features` cannot be given with it. A line whose faces
+    #                    meet at less than 25 degrees survives only with
+    #                    `remesh: false` (see `featureAngle`), and the part
+    #                    warns when one would not. Keep the file beside the
+    #                    mesh or below it: that directory is what reaches the
+    #                    container. Unset by default.

@@ -350,6 +350,36 @@ def dihedral(vertices, triangles, adjacency, a, b):
     return angle, convex
 
 
+# The angle below which QuadWild's own remesh (`remesh: true`) drops a feature
+# line, whatever it was handed. It is `AutoRemesher::Params::creaseAngle`,
+# 25 degrees and not a setting: after its first pass the remesher clears every
+# feature edge whose faces meet at less (`UpdateCoherentSharp`). So a softer
+# line -- a tangent edge, a ring round a smooth body -- is kept only when
+# QuadWild is not asked to remesh.
+REMESH_CREASE_ANGLE = 25.0
+
+
+def soft_features(vertices, triangles, records):
+    """How many of the `.sharp` `records` name an edge whose faces meet at less than REMESH_CREASE_ANGLE."""
+    adjacency = edge_triangles(triangles)
+    soft = 0
+    for _, t, j in records:
+        a, b = triangles[t][j], triangles[t][(j + 1) % 3]
+        answer = dihedral(vertices, triangles, adjacency, a, b)
+        if answer is not None and answer[0] < REMESH_CREASE_ANGLE:
+            soft += 1
+    return soft
+
+
+def soft_warning(name, soft, total):
+    """What to say when `soft` of `total` feature segments are softer than QuadWild's remesh keeps."""
+    return (
+        "%d of the %d feature segments of %s are edges whose faces meet at less than %g degrees, and QuadWild's "
+        "remesh keeps no feature line that soft: set 'remesh: false' to keep them"
+        % (soft, total, name, REMESH_CREASE_ANGLE)
+    )
+
+
 def sharp_records(vertices, triangles, edges, feature_angle):
     """QuadWild's `.sharp` records for the edges whose faces meet at `feature_angle` degrees or more.
 
@@ -672,6 +702,10 @@ def process(path, request):
         )
 
         warnings = []
+        if sharp and parameters["remesh"]:
+            soft = soft_features(vertices, triangles, sharp)
+            if soft:
+                warnings.append(soft_warning(name, soft, len(sharp)))
         if others:
             warnings.append(
                 "QuadWild left %d of %d faces of %s as something other than a quad" % (others, len(faces), name)
