@@ -7,10 +7,10 @@
 # file type, `quadobj`, one part type, `quadmesh`, and the image both run best in.
 
 name: //pub/feature/remesh/quadwild-bimdf
-# The oldest PartCAD this package works with. A part type's
-# `reportsDependencies`, which `quadmesh` needs, arrived in 0.10.24, after
-# 0.10.17; 0.10.43 is the first release on PyPI with it, and the Image workflow
-# runs its end-to-end check through this version as well as the newest one.
+# The oldest PartCAD this package works with. A part type's `container:`, which
+# `quadmesh` runs in, is not in 0.10.17; 0.10.43 is the first release on PyPI
+# with it, and the Image workflow runs its end-to-end check through this version
+# as well as the newest one.
 partcad: ">=0.10.43"
 desc: |
   A pure-quad remesh of a part, by
