@@ -48,9 +48,13 @@ env:
   # as it is. PartCAD's own default, so the shapes the scripts hand back are
   # read by a PartCAD whose wrappers were written against it.
   PYTHON_VERSION: "3.11"
-  # What the end-to-end export installs: the latest release, which is what a
-  # user has. Pin it here (`partcad==0.10.43`) to hold the test still.
+  # The PartCADs the end-to-end check runs through (`.github/end_to_end.sh`):
+  # the oldest one `partcad.yaml` declares (`partcad: ">=..."`, read from there),
+  # the newest release, which is what a user has, and PartCAD's `devel`, which is
+  # what the next release will be. The first two gate publishing the image; the
+  # third has a job of its own (see `devel`).
   PARTCAD_PIP: partcad
+  PARTCAD_DEVEL_PIP: "partcad @ git+https://github.com/partcad/partcad@devel"
   # The export type and the object the end-to-end export writes.
   EXPORT_TYPE: //pub/feature/remesh/quadwild-bimdf:quadobj
   EXPORT_OBJECT: ":bracket"
@@ -212,50 +216,39 @@ jobs:
           python-version: "3.12"
 
       # The image as PartCAD uses it: a released PartCAD running this package's
-      # export of the example part in the `container:` the package names, as
-      # the image is -- nothing installed into it. PartCAD looks for the pinned
-      # tag with this machine's architecture appended, and uses a local image of
-      # that name without asking a registry -- so this exports through the image
-      # built a step ago, under the name users will pull it by.
+      # export of the example part, and building each `quadmesh` example part,
+      # in the `container:` the package names, as the image is -- nothing
+      # installed into it. PartCAD looks for the pinned tag with this machine's
+      # architecture appended, and uses a local image of that name without
+      # asking a registry -- so this goes through the image built a step ago,
+      # under the name users will pull it by. Each result is checked: the
+      # export is a quad mesh of the part, and each part one valid solid of
+      # quad faces, the size and volume of the file it was made from.
       #
-      # `shell: bash` spelled out, because that is what adds `-o pipefail`:
-      # without it the step's result is `tee`'s, which succeeds after a failed
-      # export.
-      - name: Export through PartCAD
-        shell: bash
-        run: |
-          python -m pip install --quiet "${PARTCAD_PIP}"
-          pc --no-ansi version
-          mkdir -p examples/out
-          cd examples
-          pc --no-ansi export -t "${EXPORT_TYPE}" -O ./out "${EXPORT_OBJECT}" 2>&1 | tee ../export.log
+      # Through the oldest PartCAD `partcad.yaml` says it works with, so that
+      # the claim is tested rather than hoped, and through the newest release
+      # when that is another one.
+      - name: The checks' OCP
+        run: python -m pip install --quiet cadquery-ocp-novtk==7.9.3.1.1
 
-      - name: The export is a quad mesh of the part
-        run: python .github/check_export.py examples/out/bracket.obj
-
-      # The part type, the same way: each example part built through PartCAD
-      # in this image, written out as STEP by PartCAD's own exporter, and read
-      # back to see that it is one valid solid of quad faces, the size and
-      # volume of the file it was made from.
-      - name: Build the quadmesh parts through PartCAD
-        shell: bash
+      - name: Through the oldest PartCAD this package declares
         run: |
-          cd examples
-          grep -vE '^ *(#|$)' ../.github/quadmesh-parts | while read -r PART _; do
-            pc --no-ansi export -t step -O ./out ":${PART}" < /dev/null 2>&1 | tee -a ../parts.log
-          done
+          FLOOR="$(sed -n 's/^partcad: *">=\([^"]*\)".*/\1/p' partcad.yaml)"
+          if [ -z "${FLOOR}" ]; then
+            echo "partcad.yaml declares no 'partcad: \">=...\"', the oldest PartCAD it works with." >&2
+            exit 1
+          fi
+          .github/end_to_end.sh floor "partcad==${FLOOR}"
 
-      - name: The parts are solids of quads
-        shell: bash
+      - name: Through the newest PartCAD release
         run: |
-          python -m pip install --quiet cadquery-ocp-novtk==7.9.3.1.1
-          FAILED=0
-          while read -r PART SOURCE OPTIONS; do
-            echo "${PART}:"
-            # shellcheck disable=SC2086 # the options are words
-            python .github/check_part.py "examples/out/${PART}.step" "examples/${SOURCE}" ${OPTIONS} || FAILED=1
-          done < <(grep -vE '^ *(#|$)' .github/quadmesh-parts)
-          exit "${FAILED}"
+          FLOOR="$(sed -n 's/^partcad: *">=\([^"]*\)".*/\1/p' partcad.yaml)"
+          NEWEST="$(python -m pip index versions partcad 2>/dev/null | sed -n 's/^partcad (\(.*\))$/\1/p')"
+          if [ -n "${NEWEST}" ] && [ "${NEWEST}" = "${FLOOR}" ]; then
+            echo "The newest release is ${FLOOR}, which the previous step ran through."
+            exit 0
+          fi
+          .github/end_to_end.sh release "${PARTCAD_PIP}"
 
       - name: Keep the export
         if: always()
@@ -263,9 +256,10 @@ jobs:
         with:
           name: export-${{ matrix.arch }}
           path: |
-            examples/out/
-            export.log
-            parts.log
+            examples/out-*/
+            *-version.log
+            *-export.log
+            *-parts.log
           if-no-files-found: ignore
 
       - name: Log in to the registry
@@ -305,6 +299,68 @@ jobs:
             fi
           fi
           docker push "${IMAGE}:latest-${ARCH}"
+
+  # The same end-to-end check through PartCAD's `devel`: what the next release
+  # will be, so that a change there that breaks this package is found here before
+  # it is released. A job of its own, so that it does not hold back publishing an
+  # image every released PartCAD can use. It rebuilds the image from the cache
+  # the build left, which takes the cache restore and nothing else, since an
+  # image built in one job cannot be run in another without being published.
+  devel:
+    name: "Through PartCAD's devel (amd64)"
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to the registry, to pull
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build, from the build's cache
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          build-args: |
+            PYTHON_VERSION=${{ env.PYTHON_VERSION }}
+            ARCH=amd64
+          tags: ${{ env.IMAGE }}:${{ env.TAG }}-amd64
+          load: true
+          push: false
+          provenance: false
+          cache-from: type=gha,scope=image-amd64
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: The checks' OCP
+        run: python -m pip install --quiet cadquery-ocp-novtk==7.9.3.1.1
+
+      - name: Through PartCAD's devel
+        run: .github/end_to_end.sh devel "${PARTCAD_DEVEL_PIP}"
+
+      - name: Keep the export
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: export-devel-amd64
+          path: |
+            examples/out-*/
+            *-version.log
+            *-export.log
+            *-parts.log
+          if-no-files-found: ignore
 
   # The bare tags, as manifest lists over the two architectures: nothing PartCAD
   # needs, since it pulls by `<tag>-<arch>`, but what `docker run` with no

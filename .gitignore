@@ -4,7 +4,11 @@ __pycache__
 *.pyc
 .pytest_cache
 
-# What an export writes when it is run by hand.
+# What an export writes, by hand or by .github/end_to_end.sh.
 examples/out/
+examples/out-*/
+/*-version.log
+/*-export.log
+/*-parts.log
 *.obj
 !test*.obj

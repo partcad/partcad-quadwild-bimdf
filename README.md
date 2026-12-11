@@ -20,6 +20,8 @@ triangles.
 
 ## Using it
 
+It needs PartCAD 0.10.43 or later (`pip install -U partcad`, or `pc upgrade`).
+
 Import the package and name the type through it, either from the command line or on the part, with parameters:
 
 ```yaml
@@ -236,15 +238,22 @@ takes hours. For each architecture it:
 2. builds the image from that snapshot, with the compile offline. The build runs the base image's contract check,
    then [`verify_image.py`](verify_image.py). That check imports OCP and builds a solid with it, and remeshes a cube
    both ways the export runs QuadWild. It also imports OCP as a uid the image does not know, as PartCAD runs it;
-3. installs the latest PartCAD release and exports `examples/` through it, in the image just built and under the
-   name users will pull it by. It then checks the result is a quad mesh of the bracket. The OBJ is kept as a
-   workflow artifact;
+3. installs PartCAD and exports `examples/` through it, in the image just built and under the name users will pull
+   it by. It then checks the result is a quad mesh of the bracket. The OBJ is kept as a workflow artifact;
 4. builds the `quadmesh` example parts the same way and exports them as STEP. The parts are listed in
    [`.github/quadmesh-parts`](.github/quadmesh-parts). It checks each is one valid solid of quad faces, planar and
    bilinear, with the size and volume of the file it was made from. For `torus_ringed` it also checks that edges of
    the part run along the feature lines its `.sharp` file names;
 5. on `main` only, publishes `<tag>-<arch>` (once, never overwritten) and `latest-<arch>`, then the multi-arch
    `<tag>` and `latest`.
+
+Steps 3 and 4 are [`.github/end_to_end.sh`](.github/end_to_end.sh), run through each PartCAD this package is held to,
+each in a virtualenv and a home of its own:
+
+* the oldest one `partcad.yaml` declares (`partcad: ">=0.10.43"`), so that the claim is tested;
+* the newest release, when that is another one;
+* PartCAD's `devel`, in a job of its own on amd64, so that a change there that breaks this package is found before
+  it is released. It does not hold back publishing, which the two releases decide.
 
 A nightly run rebuilds against the moving base image and publishes only `latest-<arch>`. That way a base image that
 breaks this plugin fails here first.
