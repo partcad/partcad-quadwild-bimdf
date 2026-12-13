@@ -12,8 +12,10 @@ pc export -t //pub/feature/remesh/quadwild-bimdf:quadobj :bracket
 
 The patches of the quad mesh follow the part's feature lines. QuadWild normally has to guess those from the angle
 between triangles. This package takes them from the part's own edges instead, because PartCAD has the boundary
-representation the triangles came from. So the edge where a fillet meets a face can be a patch boundary, and the
-facets of a coarsely triangulated cylinder are not.
+representation the triangles came from. So the facets of a coarsely triangulated cylinder are not patch boundaries,
+and the edge where a fillet meets a face can be one. That takes `featureAngle: 0` and `remesh: false`, as below:
+the faces either side of a tangent edge meet at 0 degrees, and QuadWild's own remesh drops every feature line softer
+than 25.
 
 Use it for subdivision modelling, rendering, game assets, or anything else that wants quads rather than STEP or
 triangles.
@@ -36,7 +38,8 @@ parts:
     export:
       quadwild:quadobj:
         quadSize: 2          # quads about 2 mm across
-        featureAngle: 0      # every edge of the part is a patch boundary, tangent ones too
+        featureAngle: 0      # every edge of the part is a patch boundary, tangent ones too,
+        remesh: false        # which QuadWild's own remesh would drop: it keeps none under 25 degrees
 ```
 
 `examples/` is a package with one part, the bracket the workflow exports:
