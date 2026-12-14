@@ -27,12 +27,13 @@ ARG PYTHON_VERSION=3.11
 ARG ARCH=amd64
 
 # The source: QuadWild with Bi-MDF and every submodule, at the commit
-# `sources/upstream.env` pins (see `sources/Dockerfile`). By digest, so the
+# `sources/upstream.env` pins (see `sources/Dockerfile`) -- PartCAD's fork,
+# upstream with three fixes proposed there, until upstream has them. By digest, so the
 # compile is of these files and no others, whatever is pushed under the tag;
 # the tag is there for whoever reads this, and `image.yml` holds it to
 # `sources/tag.sh`. `image-tag.sh` hashes this file, so moving the pin moves the
 # image's tag.
-ARG QUADWILD_BIMDF_SOURCE=ghcr.io/partcad/partcad-quadwild-bimdf-src:e722c7e96198-7ba21b60@sha256:cdc4749fc644f6414d2684275d802709af9c8fe8a2b7759d1b65292e9458d55e
+ARG QUADWILD_BIMDF_SOURCE=ghcr.io/partcad/partcad-quadwild-bimdf-src:2a09c323994e-0e167ac7@sha256:7f18dccfd5a37d62460dc06b49bc4ca26fad192cfd42fe1fd8ce62b44df7ffe9
 
 # What the scripts import, at the version PartCAD pins it at
 # (`sandbox_versions.OCP`), so the shape a script builds here is read back by an

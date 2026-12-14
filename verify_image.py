@@ -18,6 +18,9 @@ on top of it, the way `export_quadwild.py` uses it:
   the export runs it;
 * `quad_from_patches` quantizes with the Bi-MDF solver (no Gurobi in here) and
   writes a mesh of quads only, the size of the cube it was given;
+* the programs are the fork `sources/upstream.env` names, with the fixes the
+  scripts rely on: `quadwild` remeshes to the `remesh_edge_length` its setup
+  file gives, and exits non-zero, naming the file, when its mesh is missing;
 * the image's own interpreter -- the one `container:` runs the scripts with,
   installing nothing -- imports OCP and builds a solid with it, and has zstd,
   which PartCAD's wrapper protocol compresses shapes with.
@@ -29,6 +32,7 @@ seconds, and a cube is still a mesh with corners, feature lines and patches.
 
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +43,10 @@ SIZE = 20.0
 DIVISIONS = 6
 
 PREP = "do_remesh 1\nsharp_feature_thr {angle}\nalpha 0.005\nscaleFact 1\n"
+
+# What the third run asks the remesh for, and how `quadwild` says it heard.
+EDGE_LENGTH = 2.0
+REMESHING_TO = re.compile(r"Remeshing to an edge length of ([-+0-9.eE]+)")
 
 FLOW = """alpha 0.005
 ilpMethod 1
@@ -142,13 +150,15 @@ def run(arguments, cwd):
     return output, time.monotonic() - started
 
 
-def remesh(work, vertices, triangles, records):
+def remesh(work, vertices, triangles, records, edge_length=None):
     with open(os.path.join(work, "mesh.obj"), "w") as f:
         f.writelines("v %r %r %r\n" % v for v in vertices)
         f.writelines("f %d %d %d\n" % (a + 1, b + 1, c + 1) for a, b, c in triangles)
     arguments = ["quadwild", "mesh.obj", "2", "prep.txt"]
     with open(os.path.join(work, "prep.txt"), "w") as f:
         f.write(PREP.format(angle=35 if records is None else -1))
+        if edge_length is not None:
+            f.write("remesh_edge_length %g\n" % edge_length)
     if records is not None:
         with open(os.path.join(work, "mesh.sharp"), "w") as f:
             f.write("%d\n" % len(records))
@@ -158,6 +168,13 @@ def remesh(work, vertices, triangles, records):
     for extension in ("obj", "patch", "corners", "feature", "c_feature"):
         if not os.path.exists(os.path.join(work, "mesh_rem_p0." + extension)):
             raise RuntimeError("quadwild wrote no mesh_rem_p0.%s:\n%s" % (extension, output[-3000:]))
+    if edge_length is not None:
+        heard = REMESHING_TO.search(output)
+        if not heard or abs(float(heard.group(1)) - edge_length) > 1e-6:
+            raise RuntimeError(
+                "quadwild was asked to remesh to an edge length of %g, and said %r: it is not a build with "
+                "remesh_edge_length (cgg-bern/quadwild-bimdf#33)" % (edge_length, heard and heard.group(0))
+            )
 
     for name, text in (("flow.txt", FLOW), ("flow.json", FLOW_JSON), ("satsuma.json", SATSUMA_JSON)):
         with open(os.path.join(work, name), "w") as f:
@@ -177,6 +194,31 @@ def remesh(work, vertices, triangles, records):
             elif fields and fields[0] == "f":
                 faces.append(len(fields) - 1)
     return points, faces, prep_seconds, quad_seconds
+
+
+def missing_mesh():
+    """What is wrong with how `quadwild` fails on a mesh that is not there, as a list of failures."""
+    work = tempfile.mkdtemp(prefix="verify-quadwild-")
+    try:
+        with open(os.path.join(work, "prep.txt"), "w") as f:
+            f.write(PREP.format(angle=35))
+        completed = subprocess.run(
+            ["quadwild", "missing.obj", "2", "prep.txt"],
+            cwd=work,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=60,
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    output = completed.stdout.decode("utf-8", errors="replace")
+    if completed.returncode == 0 or "missing.obj" not in output:
+        return [
+            "quadwild given a mesh that is not there exited with %d, saying %r: it is not a build that fails "
+            "with a non-zero status (cgg-bern/quadwild-bimdf#32)" % (completed.returncode, output[-500:])
+        ]
+    print("quadwild exits with %d when its mesh is missing, and names it" % completed.returncode)
+    return []
 
 
 def python_packages():
@@ -216,10 +258,16 @@ def main():
     if len(records) != 12 * DIVISIONS:
         failures.append("this check built %d feature segments for a cube, not %d" % (len(records), 12 * DIVISIONS))
 
-    for label, given in (("feature lines found by quadwild", None), ("feature lines from a .sharp file", records)):
+    failures += missing_mesh()
+
+    for label, given, edge_length in (
+        ("feature lines found by quadwild", None, None),
+        ("feature lines from a .sharp file", records, None),
+        ("a remesh edge length of %g" % EDGE_LENGTH, records, EDGE_LENGTH),
+    ):
         work = tempfile.mkdtemp(prefix="verify-quadwild-")
         try:
-            points, faces, prep_seconds, quad_seconds = remesh(work, vertices, triangles, given)
+            points, faces, prep_seconds, quad_seconds = remesh(work, vertices, triangles, given, edge_length)
         except Exception as e:
             failures.append("%s: %s" % (label, e))
             continue

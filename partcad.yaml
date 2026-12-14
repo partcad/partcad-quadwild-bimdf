@@ -74,7 +74,7 @@ export:
     # the Dockerfile is next edited, and the workflow refuses to build an image
     # this line does not name. PartCAD appends the machine's architecture before
     # pulling, so one line covers both.
-    container: ghcr.io/partcad/partcad-quadwild-bimdf:6b9a94343aac
+    container: ghcr.io/partcad/partcad-quadwild-bimdf:36a570280deb
 
     # Triangulating the shape for QuadWild, in millimetres and radians. QuadWild
     # remeshes what it is given (`remesh` below), so this only has to be fine
@@ -90,18 +90,25 @@ export:
     #   none  -- no feature lines at all, for organic shapes.
     features: brep
     # 0 makes every edge of the part a feature line, the tangent edge where a
-    # fillet meets a face included -- with `remesh: false`. QuadWild's own
-    # remesh keeps no feature line whose faces meet at less than 25 degrees, a
-    # value of its own that nothing sets, so with it anything under 25 here
-    # means 25. The export warns when that drops part of a feature line.
+    # fillet meets a face included. They are handed to QuadWild and kept through
+    # its remesh whatever their angle. Not so with `features: angle`: QuadWild's
+    # remesh keeps no feature line it found itself whose faces meet at less than
+    # 25 degrees, a value of its own that nothing sets, so there anything under
+    # 25 here means 25 unless `remesh` is off, and the export says so.
     featureAngle: 35
 
     # Whether QuadWild remeshes the triangles first, which makes it robust to the
     # long thin triangles a CAD triangulation is made of. Off keeps every detail
-    # of the triangulation and is rarely what you want -- except to keep a
-    # feature line whose faces meet at less than 25 degrees, which the remesh
-    # drops (see `featureAngle`).
+    # of the triangulation and is rarely what you want.
     remesh: true
+    # The edge length (mm) that remesh aims at. Unset, QuadWild chooses one from
+    # the part's size -- 10,000 triangles or more -- and quads much smaller than
+    # that lie on facets larger than themselves, following those rather than the
+    # surface. Set it to about `quadSize` for small quads on a curved part, for
+    # more time: on a large torus, a third of the automatic length brought 1 mm
+    # quads from 0.17 mm off the surface on average to 0.02, in ten times as
+    # long. Needs `remesh`.
+    # remeshEdgeLength: 1
 
     # Regularity against isometry, from 0 (as regular a layout as possible) up to
     # 1 (quads as square as possible, more irregular vertices to get there).
@@ -141,7 +148,7 @@ partTypes:
     # extension says which it is.
     extension: step
     # The same image as the export, run the same way.
-    container: ghcr.io/partcad/partcad-quadwild-bimdf:6b9a94343aac
+    container: ghcr.io/partcad/partcad-quadwild-bimdf:36a570280deb
     # A part may name a `.sharp` file beside it (below), which PartCAD then
     # keys the part on as well as on the mesh: editing either rebuilds it.
     reportsDependencies: true
@@ -168,9 +175,7 @@ partTypes:
     #                    running from its corner `e` to `e+1`, and type 1 for
     #                    convex, 0 for concave. The feature lines are then those
     #                    and only those, as they are with `features: brep`;
-    #                    `features` cannot be given with it. A line whose faces
-    #                    meet at less than 25 degrees survives only with
-    #                    `remesh: false` (see `featureAngle`), and the part
-    #                    warns when one would not. Keep the file beside the
-    #                    mesh or below it: that directory is what reaches the
-    #                    container. Unset by default.
+    #                    `features` cannot be given with it. Its lines are kept
+    #                    through QuadWild's remesh whatever their angle. Keep
+    #                    the file beside the mesh or below it: that directory is
+    #                    what reaches the container. Unset by default.

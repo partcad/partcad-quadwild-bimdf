@@ -227,6 +227,43 @@ def test_a_failing_program_is_reported_with_what_it_printed(tmp_path):
     assert "something upstream said" in str(raised.value)
 
 
+def test_the_prep_config_ends_with_the_remesh_edge_length_only_when_one_is_given(tmp_path):
+    qw.write_prep_config(str(tmp_path / "a.txt"), True, 35, 0.005, 1)
+    assert (tmp_path / "a.txt").read_text() == "do_remesh 1\nsharp_feature_thr 35\nalpha 0.005\nscaleFact 1\n"
+    qw.write_prep_config(str(tmp_path / "b.txt"), True, 35, 0.005, 1, remesh_edge_length=0.75)
+    assert (tmp_path / "b.txt").read_text() == (
+        "do_remesh 1\nsharp_feature_thr 35\nalpha 0.005\nscaleFact 1\nremesh_edge_length 0.75\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "given, said",
+    [
+        ({"remeshEdgeLength": 0}, "'remeshEdgeLength' has to be a length greater than zero"),
+        ({"remeshEdgeLength": -1}, "'remeshEdgeLength' has to be a length greater than zero"),
+        ({"remeshEdgeLength": 1, "remesh": "false"}, "and 'remesh' is false"),
+    ],
+)
+def test_a_remesh_edge_length_that_cannot_be_one_is_refused(given, said):
+    result = qw.process("unused.obj", dict({"wrapped": None}, **given))
+    assert result["success"] is False
+    assert said in result["exception"]
+
+
+def test_a_remesh_edge_length_is_read_as_a_number():
+    assert qw._parameters({"remeshEdgeLength": "1.5"})["remeshEdgeLength"] == 1.5
+    assert qw._parameters({})["remeshEdgeLength"] is None
+
+
+def test_only_feature_lines_quadwild_finds_by_an_angle_its_remesh_drops_are_warned_about():
+    said = qw.angle_warning("the bracket", "angle", 10, True)
+    assert "'featureAngle' is 10" in said and "the bracket has none under 25" in said
+    assert qw.angle_warning("the bracket", "angle", 25, True) is None
+    assert qw.angle_warning("the bracket", "angle", 10, False) is None
+    assert qw.angle_warning("the bracket", "brep", 0, True) is None
+    assert qw.angle_warning("the bracket", "none", -1, True) is None
+
+
 def test_unknown_features_are_refused():
     result = qw.process("unused.obj", {"wrapped": None, "features": "guess"})
     assert result["success"] is False

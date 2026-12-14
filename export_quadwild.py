@@ -46,8 +46,9 @@ import tempfile
 import time
 
 # Raised whenever a change here changes the files it writes, which is what a
-# cached export is keyed on besides the request.
-CACHE_VERSION = 1
+# cached export is keyed on besides the request -- and when the image moves to
+# a QuadWild that remeshes differently, as 2 did (see `sources/upstream.env`).
+CACHE_VERSION = 2
 
 PROGRAMS = ("quadwild", "quad_from_patches")
 
@@ -66,6 +67,7 @@ DEFAULTS = {
     "features": "brep",
     "featureAngle": 35.0,
     "remesh": True,
+    "remeshEdgeLength": None,
     "alpha": 0.005,
     "alignSingularities": True,
     "scale": 1.0,
@@ -351,32 +353,25 @@ def dihedral(vertices, triangles, adjacency, a, b):
 
 
 # The angle below which QuadWild's own remesh (`remesh: true`) drops a feature
-# line, whatever it was handed. It is `AutoRemesher::Params::creaseAngle`,
-# 25 degrees and not a setting: after its first pass the remesher clears every
-# feature edge whose faces meet at less (`UpdateCoherentSharp`). So a softer
-# line -- a tangent edge, a ring round a smooth body -- is kept only when
-# QuadWild is not asked to remesh.
+# line it found itself (`features: angle`). It is `AutoRemesher::Params::
+# creaseAngle`, 25 degrees and not a setting: between its passes the remesher
+# clears every feature edge whose faces meet at less (`UpdateCoherentSharp`).
+#
+# Feature lines it is handed in a `.sharp` file -- the part's edges, or a
+# part's `sharp` -- are kept whatever their angle: that is the first of the
+# three fixes the image is built with (cgg-bern/quadwild-bimdf#31; see
+# `sources/upstream.env`). Upstream's own `main` dropped those too.
 REMESH_CREASE_ANGLE = 25.0
 
 
-def soft_features(vertices, triangles, records):
-    """How many of the `.sharp` `records` name an edge whose faces meet at less than REMESH_CREASE_ANGLE."""
-    adjacency = edge_triangles(triangles)
-    soft = 0
-    for _, t, j in records:
-        a, b = triangles[t][j], triangles[t][(j + 1) % 3]
-        answer = dihedral(vertices, triangles, adjacency, a, b)
-        if answer is not None and answer[0] < REMESH_CREASE_ANGLE:
-            soft += 1
-    return soft
-
-
-def soft_warning(name, soft, total):
-    """What to say when `soft` of `total` feature segments are softer than QuadWild's remesh keeps."""
+def angle_warning(name, features, feature_angle, remesh_input):
+    """What to say when QuadWild finds feature lines by an angle its remesh then drops, or None."""
+    if features != "angle" or not remesh_input or not 0 <= feature_angle < REMESH_CREASE_ANGLE:
+        return None
     return (
-        "%d of the %d feature segments of %s are edges whose faces meet at less than %g degrees, and QuadWild's "
-        "remesh keeps no feature line that soft: set 'remesh: false' to keep them"
-        % (soft, total, name, REMESH_CREASE_ANGLE)
+        "'featureAngle' is %g, and QuadWild's remesh keeps no feature line it finds itself under %g degrees, so "
+        "%s has none under %g: 'features: brep', a .sharp file ('sharp', for a mesh) or 'remesh: false' keeps them"
+        % (feature_angle, REMESH_CREASE_ANGLE, name, REMESH_CREASE_ANGLE)
     )
 
 
@@ -428,13 +423,20 @@ def write_sharp(path, records):
             f.write("%d,%d,%d,\n" % (kind, t, j))
 
 
-def write_prep_config(path, remesh, feature_angle, alpha, scale):
-    """The setup file of `quadwild`, in the order its `loadConfigFile` reads it."""
+def write_prep_config(path, remesh, feature_angle, alpha, scale, remesh_edge_length=None):
+    """The setup file of `quadwild`, in the order its `loadConfigFile` reads it.
+
+    `remesh_edge_length` is the length QuadWild's remesh aims at, written only
+    when it is given, and last: the key is one of the fixes the image is built
+    with (cgg-bern/quadwild-bimdf#33), optional and read after the others.
+    """
     with open(path, "w", encoding="utf-8") as f:
         f.write("do_remesh %d\n" % (1 if remesh else 0))
         f.write("sharp_feature_thr %g\n" % feature_angle)
         f.write("alpha %g\n" % alpha)
         f.write("scaleFact %g\n" % scale)
+        if remesh_edge_length:
+            f.write("remesh_edge_length %g\n" % remesh_edge_length)
 
 
 def write_flow_config(path, alpha, align, scale, flow_json, satsuma_json):
@@ -576,6 +578,7 @@ def remesh(
     quad_size=None,
     smooth=True,
     timeout=900,
+    remesh_edge_length=None,
 ):
     """The quad mesh QuadWild makes of `triangles`, as `(vertices, faces, groups)` (see `read_obj`).
 
@@ -583,13 +586,15 @@ def remesh(
     the feature lines; with None, QuadWild finds its own from `feature_angle`,
     or none at all where that is negative. `quad_size`, when given, overrides
     `scale` with the factor that makes the quads' edges that long on average.
+    `remesh_edge_length`, when given, is the edge length QuadWild remeshes the
+    triangles to, instead of the one it chooses (see `write_prep_config`).
     """
     write_triangles(os.path.join(work, "mesh.obj"), vertices, triangles)
     arguments = [programs["quadwild"], "mesh.obj", "2", "prep.txt"]
     if sharp is not None:
         write_sharp(os.path.join(work, "mesh.sharp"), sharp)
         arguments.append("mesh.sharp")
-    write_prep_config(os.path.join(work, "prep.txt"), remesh_input, feature_angle, alpha, scale)
+    write_prep_config(os.path.join(work, "prep.txt"), remesh_input, feature_angle, alpha, scale, remesh_edge_length)
 
     output, _ = _run(arguments, work, timeout, "quadwild (remesh, field, tracing)")
     patches = ["mesh_rem_p0.%s" % extension for extension in ("obj", "patch", "corners", "feature", "c_feature")]
@@ -633,13 +638,18 @@ def _parameters(request):
     parameters["features"] = features
     for key in ("tolerance", "angularTolerance", "featureAngle", "alpha", "scale", "timeout"):
         parameters[key] = float(parameters[key])
-    if parameters["quadSize"] is not None:
-        parameters["quadSize"] = float(parameters["quadSize"])
-        if parameters["quadSize"] <= 0:
-            raise QuadwildError("'quadSize' has to be a length greater than zero")
+    for key in ("quadSize", "remeshEdgeLength"):
+        if parameters[key] is not None:
+            parameters[key] = float(parameters[key])
+            if not parameters[key] > 0:
+                raise QuadwildError("'%s' has to be a length greater than zero" % key)
     for key in ("remesh", "alignSingularities", "smooth"):
         value = parameters[key]
         parameters[key] = value if isinstance(value, bool) else str(value).lower() in ("1", "true", "yes", "on")
+    if parameters["remeshEdgeLength"] is not None and not parameters["remesh"]:
+        raise QuadwildError(
+            "'remeshEdgeLength' is the edge length of QuadWild's remesh, and 'remesh' is false: leave one of them out"
+        )
     return parameters
 
 
@@ -677,6 +687,7 @@ def process(path, request):
                 quad_size=parameters["quadSize"],
                 smooth=parameters["smooth"],
                 timeout=parameters["timeout"],
+                remesh_edge_length=parameters["remeshEdgeLength"],
             )
         finally:
             shutil.rmtree(work, ignore_errors=True)
@@ -702,10 +713,9 @@ def process(path, request):
         )
 
         warnings = []
-        if sharp and parameters["remesh"]:
-            soft = soft_features(vertices, triangles, sharp)
-            if soft:
-                warnings.append(soft_warning(name, soft, len(sharp)))
+        dropped = angle_warning(name, parameters["features"], feature_angle, parameters["remesh"])
+        if dropped:
+            warnings.append(dropped)
         if others:
             warnings.append(
                 "QuadWild left %d of %d faces of %s as something other than a quad" % (others, len(faces), name)

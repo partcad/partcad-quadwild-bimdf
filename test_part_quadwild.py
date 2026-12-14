@@ -415,6 +415,7 @@ def programs(tmp_path, monkeypatch):
         import os
         import shutil
         open(os.path.join(os.path.dirname(sys.argv[0]), "arguments"), "w").write(" ".join(sys.argv[1:]))
+        shutil.copy("prep.txt", os.path.dirname(sys.argv[0]))
         if "mesh.sharp" in sys.argv:
             shutil.copy("mesh.sharp", os.path.dirname(sys.argv[0]))
         shutil.copy(sys.argv[1], "mesh_rem_p0.obj")
@@ -523,25 +524,44 @@ def _flat_octahedron(height=0.1):
     ]
 
 
-def test_feature_lines_softer_than_quadwild_remeshes_are_counted():
-    vertices, triangles, _ = pq.weld_triangles(_flat_octahedron())
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in programs are scripts with a shebang")
+def test_a_sharp_file_of_soft_lines_is_handed_on_through_the_remesh_without_a_warning(tmp_path, programs, capsys):
     # The first triangle's edge 1 is a meridian of the top: its faces meet at
     # about 11 degrees. Its edge 0 is the rim, where they meet at about 164.
-    assert pq.qw.soft_features(vertices, triangles, [(1, 0, 1)]) == 1
-    assert pq.qw.soft_features(vertices, triangles, [(1, 0, 0)]) == 0
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in programs are scripts with a shebang")
-def test_a_sharp_file_softer_than_quadwild_remeshes_is_warned_about(tmp_path, programs, capsys):
+    # QuadWild keeps both through its remesh now, so neither is warned about.
     path = tmp_path / "flat.stl"
     _write_stl(path, _flat_octahedron())
     (tmp_path / "flat.sharp").write_text("2\n1,0,1,\n1,0,0,\n")
-    assert "exception" not in pq.build({"path": str(path), "config": {"sharp": "flat.sharp"}, "parameters": {}})
+    output = pq.build({"path": str(path), "config": {"sharp": "flat.sharp"}, "parameters": {}})
+    assert "exception" not in output, output
+    assert (programs / "prep.txt").read_text().startswith("do_remesh 1\n")
+    assert (programs / "mesh.sharp").read_text().count("\n") == 3
+    assert "degrees" not in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in programs are scripts with a shebang")
+def test_feature_lines_found_by_an_angle_the_remesh_drops_are_warned_about(tmp_path, programs, capsys):
+    path = tmp_path / "flat.stl"
+    _write_stl(path, _flat_octahedron())
+    assert "exception" not in pq.build({"path": str(path), "config": {"featureAngle": 10}, "parameters": {}})
     said = capsys.readouterr().err
-    assert "1 of the 2 feature segments of flat.stl" in said and "'remesh: false'" in said
-    kept = pq.build({"path": str(path), "config": {"sharp": "flat.sharp", "remesh": False}, "parameters": {}})
-    assert "exception" not in kept
-    assert "feature segments" not in capsys.readouterr().err
+    assert "'featureAngle' is 10" in said and "flat.stl has none under 25" in said
+    for config in ({"featureAngle": 10, "remesh": False}, {"featureAngle": 30}, {"features": "none"}):
+        assert "exception" not in pq.build({"path": str(path), "config": config, "parameters": {}})
+        assert "featureAngle" not in capsys.readouterr().err, config
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in programs are scripts with a shebang")
+def test_the_remesh_edge_length_is_the_last_line_of_quadwilds_setup_file(tmp_path, programs):
+    path = tmp_path / "tetra.stl"
+    _write_stl(path, _tetrahedron())
+    output = pq.build({"path": str(path), "config": {"remeshEdgeLength": 2}, "parameters": {"remeshEdgeLength": 0.5}})
+    assert "exception" not in output, output
+    assert (programs / "prep.txt").read_text().splitlines()[-1] == "remesh_edge_length 0.5"
+    assert "exception" not in pq.build({"path": str(path), "config": {}, "parameters": {}})
+    assert "remesh_edge_length" not in (programs / "prep.txt").read_text()
+    refused = pq.build({"path": str(path), "config": {"remeshEdgeLength": 1, "remesh": False}, "parameters": {}})
+    assert "'remeshEdgeLength'" in refused["exception"] and "'remesh' is false" in refused["exception"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in programs are scripts with a shebang")

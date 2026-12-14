@@ -48,14 +48,12 @@ parts:
   # without the file the patches go where QuadWild likes; with it, two edge
   # loops of the quad mesh run exactly round the equator.
   #
-  # `remesh: false`, because the rings are soft: the faces either side of them
-  # meet at 20 degrees, and QuadWild's own remesh drops every feature line
-  # under 25 whatever it is handed. This triangulation is even enough to work
-  # on as it is.
+  # The rings are soft -- the faces either side of them meet at 20 degrees --
+  # and QuadWild's remesh keeps them all the same, because they were handed to
+  # it rather than found by angle.
   torus_ringed:
     type: //pub/feature/remesh/quadwild-bimdf:quadmesh
     path: torus.stl
     sharp: torus.sharp
-    remesh: false
     desc: The faceted torus remeshed into quads, with an edge loop round each of its equators.
     quadSize: 1.5

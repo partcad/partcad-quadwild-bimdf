@@ -13,9 +13,8 @@ pc export -t //pub/feature/remesh/quadwild-bimdf:quadobj :bracket
 The patches of the quad mesh follow the part's feature lines. QuadWild normally has to guess those from the angle
 between triangles. This package takes them from the part's own edges instead, because PartCAD has the boundary
 representation the triangles came from. So the facets of a coarsely triangulated cylinder are not patch boundaries,
-and the edge where a fillet meets a face can be one. That takes `featureAngle: 0` and `remesh: false`, as below:
-the faces either side of a tangent edge meet at 0 degrees, and QuadWild's own remesh drops every feature line softer
-than 25.
+and the edge where a fillet meets a face can be one, with `featureAngle: 0` as below: the faces either side of a
+tangent edge meet at 0 degrees.
 
 Use it for subdivision modelling, rendering, game assets, or anything else that wants quads rather than STEP or
 triangles.
@@ -38,8 +37,7 @@ parts:
     export:
       quadwild:quadobj:
         quadSize: 2          # quads about 2 mm across
-        featureAngle: 0      # every edge of the part is a patch boundary, tangent ones too,
-        remesh: false        # which QuadWild's own remesh would drop: it keeps none under 25 degrees
+        featureAngle: 0      # every edge of the part is a patch boundary, tangent ones too
 ```
 
 `examples/` is a package with one part, the bracket the workflow exports:
@@ -108,7 +106,6 @@ parts:
     type: quadwild:quadmesh
     path: torus.stl
     sharp: torus.sharp
-    remesh: false
 ```
 
 The feature lines are then those in the file, and only those, as they are for a STEP file's edges. So `sharp` and
@@ -120,11 +117,9 @@ with no area is dropped, and keeps one record per edge. PartCAD keys the part on
 mesh, so editing either one rebuilds the part. Keep the file beside the mesh or in a directory below it: that
 directory is what reaches the container.
 
-QuadWild's own remesh (`remesh: true`, the default) keeps no feature line whose faces meet at less than 25 degrees.
-That threshold is a fixed value in QuadWild's remesher (`AutoRemesher`'s `creaseAngle`), and no parameter sets it. To
-keep a softer line, such as a ring round a smooth body or a panel line on a scan, set `remesh: false`. QuadWild then
-works on the mesh's own triangles, which have to be even enough for it. The part warns when its file names a line
-that the remesh would drop.
+QuadWild's own remesh (`remesh: true`, the default) keeps the file's lines whatever the angle between their faces, so
+a ring round a smooth body or a panel line on a scan stays a patch boundary. Lines QuadWild finds itself, by angle,
+are another matter: its remesh drops those whose faces meet at less than 25 degrees (see `featureAngle` below).
 
 `examples/` has three parts of this type:
 
@@ -147,8 +142,9 @@ Every parameter of `quadobj` is documented in [`partcad.yaml`](partcad.yaml), wi
 | --- | --- | --- |
 | `tolerance`, `angularTolerance` | `0.1`, `0.1` | How finely the part is triangulated before QuadWild remeshes it (mm, rad). |
 | `features` | `brep` | Where patch boundaries come from: `brep`, the part's edges; `angle`, QuadWild's guess from the triangles; `none`, for organic shapes. |
-| `featureAngle` | `35` | The angle (degrees) at which two faces meet for their edge to be a feature line. `0` keeps every edge, but only with `remesh: false`: QuadWild's remesh drops feature lines under 25 degrees. |
-| `remesh` | `true` | Whether QuadWild remeshes the triangles first. That makes it robust to the long thin triangles of a CAD triangulation, and drops feature lines softer than 25 degrees. |
+| `featureAngle` | `35` | The angle (degrees) at which two faces meet for their edge to be a feature line. `0` keeps every edge. With `features: angle`, QuadWild's remesh drops the lines it finds under 25 degrees. |
+| `remesh` | `true` | Whether QuadWild remeshes the triangles first. That makes it robust to the long thin triangles of a CAD triangulation. |
+| `remeshEdgeLength` | unset | The edge length (mm) of that remesh, instead of the one QuadWild chooses. See below. |
 | `alpha` | `0.005` | Regularity against isometry, from 0 to 1. |
 | `alignSingularities` | `true` | Whether the quantization lines irregular vertices up, for cleaner edge loops. |
 | `scale` / `quadSize` | `1` / unset | Quad size: a factor on QuadWild's own edge length, or an average edge length in mm. |
@@ -156,6 +152,12 @@ Every parameter of `quadobj` is documented in [`partcad.yaml`](partcad.yaml), wi
 | `timeout` | `900` | Seconds each of the two programs may take. |
 
 The output has one `g patch_<n>` group per patch of the quad layout.
+
+QuadWild remeshes a part into 10,000 triangles or more, whatever size the quads are. Quads much smaller than those
+triangles lie on them, not on the surface. `remeshEdgeLength` sets the triangles' size instead: about `quadSize` is
+a good start. On a torus of R = 200 mm and r = 10 mm with 1 mm quads, the automatic remesh (3.1 mm) left the quads
+0.17 mm off the surface on average and 0.56 mm at most. `remeshEdgeLength: 1` brought that to 0.02 mm and 0.04 mm,
+and `quadwild` took 98 seconds instead of 9.
 
 ## How it runs
 
@@ -207,13 +209,13 @@ QuadWild with Bi-MDF has twelve submodules on three git hosts:
 Fetching them in every build made every build depend on all three hosts. Some networks do not reach the RWTH host at
 all.
 
-So the source is fetched once per upstream commit and published to GHCR, beside the image:
+So the source is fetched once per commit and published to GHCR, beside the image:
 
 ```text
 ghcr.io/partcad/partcad-quadwild-bimdf-src:<commit>-<recipe>
 ```
 
-* [`sources/upstream.env`](sources/upstream.env) pins the upstream repository and commit.
+* [`sources/upstream.env`](sources/upstream.env) pins the repository and commit.
 * [`sources/fetch.sh`](sources/fetch.sh) fetches that commit with every submodule except Blossom V. It drops the git
   metadata and records every commit and URL in `/SOURCE`.
 * [`.github/workflows/sources.yml`](.github/workflows/sources.yml) publishes the result for both platforms, once. A
@@ -224,7 +226,23 @@ The [`Dockerfile`](Dockerfile) copies the snapshot in **by digest**, and that wo
 upstream's hosts. An image build needs GHCR, Debian's archive for the compiler, and PyPI for OCP. The snapshot is also
 the source of what the image distributes, published by the same owner for as long as the image is.
 
-To move to a newer upstream commit:
+The repository is [PartCAD's fork](https://github.com/partcad/quadwild-bimdf) for now, not upstream itself. It is
+upstream's `main` with three fixes merged, each proposed upstream and not merged there yet:
+
+* [#31](https://github.com/cgg-bern/quadwild-bimdf/pull/31): the remesh keeps the feature lines of a `.sharp` file
+  whatever their angle. Upstream drops those under 25 degrees, which made `featureAngle: 0` and soft `.sharp` lines
+  need `remesh: false`;
+* [#32](https://github.com/cgg-bern/quadwild-bimdf/pull/32): a failure exits with a non-zero status. Upstream exits
+  0 when it cannot read an input, and crashes on a malformed `.sharp` file;
+* [#33](https://github.com/cgg-bern/quadwild-bimdf/pull/33): the mesh's volume starts from 0, so the remesh is the
+  same from run to run, and the setup file can set the remesh edge length (`remeshEdgeLength`). Upstream sums the
+  volume into an uninitialised variable, so the same part could come out as different quad meshes, or skip the
+  remesh altogether.
+
+`verify_image.py` fails an image built without the last two. Once upstream has all three, move `sources/upstream.env`
+back to `https://github.com/cgg-bern/quadwild-bimdf` and the commit that merged them.
+
+To move to a newer commit:
 
 1. Change `sources/upstream.env` and push. The `Sources` workflow publishes the snapshot and prints the line to pin.
 2. Put that `ARG QUADWILD_BIMDF_SOURCE=...@sha256:...` line in the `Dockerfile`.
@@ -300,6 +318,10 @@ This repository is Apache-2.0. QuadWild with Bi-MDF is GPL-3.0. It runs as a sep
 contains it. The image records the exact source it was built from in `/opt/quadwild-bimdf/SOURCE`, beside the GPL
 in `/opt/quadwild-bimdf/LICENSE`. That source is the snapshot it names, published beside the image. Each part of the
 snapshot is under its own licence.
+
+Since December 2026 the image carries a modified QuadWild with Bi-MDF: upstream's with the three fixes listed under
+[The source](#the-source), each in [PartCAD's fork](https://github.com/partcad/quadwild-bimdf) as a commit of its
+own.
 
 If you use this in research, cite the work it rests on:
 

@@ -50,8 +50,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import export_quadwild as qw  # noqa: E402
 
 # Raised whenever a change here, or in the pipeline imported from
-# `export_quadwild.py`, changes the parts this builds.
-CACHE_VERSION = 2
+# `export_quadwild.py`, changes the parts this builds -- and when the image
+# moves to a QuadWild that remeshes differently, as 3 did.
+CACHE_VERSION = 3
 
 # The file extensions read as an exact shape, and those read as a triangle mesh.
 BREP_FORMATS = {".step": "step", ".stp": "step", ".iges": "iges", ".igs": "iges", ".brep": "brep"}
@@ -739,10 +740,9 @@ def build(request):
                         "%s: %d record(s) of %s name an edge of no length, or of a triangle with no area, "
                         "and were left out\n" % (name, skipped, os.path.basename(sharp_file))
                     )
-        if sharp and options["remesh"]:
-            soft = qw.soft_features(vertices, triangles, sharp)
-            if soft:
-                sys.stderr.write(qw.soft_warning(name, soft, len(sharp)) + "\n")
+        dropped = qw.angle_warning(name, features, options["featureAngle"], options["remesh"])
+        if dropped:
+            sys.stderr.write(dropped + "\n")
         if not triangles:
             raise QuadmeshError("%s has no faces to remesh" % name)
 
@@ -763,6 +763,7 @@ def build(request):
                 quad_size=options["quadSize"],
                 smooth=options["smooth"],
                 timeout=options["timeout"],
+                remesh_edge_length=options["remeshEdgeLength"],
             )
         finally:
             shutil.rmtree(work, ignore_errors=True)
